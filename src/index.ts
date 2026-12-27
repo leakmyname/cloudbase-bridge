@@ -4,17 +4,17 @@
  * Chat requests go straight to the OpenAI-compatible CloudBase AI endpoint:
  *
  *   POST https://{envId}.api.tcloudbasegateway.com/v1/ai/cloudbase/chat/completions
- *   Authorization: Bearer <CloudBase API Key>
+ *   Authorization: Bearer <console user token or CloudBase API Key>
  *
- * Usage is deducted from the environment's plan (resource points), so the
- * model needs plan deduction (套餐抵扣) turned on in the CloudBase console.
+ * A console account (the cookie sign-in) spends the Mini Program growth-plan
+ * token package: its token comes from the console login, which the gateway
+ * accepts as a first-party source. An API-key account spends plan resource
+ * points and needs plan deduction (套餐抵扣) turned on for the model.
  *
  * Until 0.2.x every request went through a user-deployed cloud function
- * (`aiProxy`), because the growth-plan gift quota was not spendable over
- * HTTP. Since 2026-12-24 that quota is limited to calls started by a mini
- * program, which leaves the function without a purpose for chat. It remains
- * available behind the `use_cloud_function` option, and image generation
- * (functions connected to another image provider) always uses it.
+ * (`aiProxy`). That route stays available behind the `use_cloud_function`
+ * option, and image generation (functions connected to another image
+ * provider) always uses it.
  *
  * Magpie plugin contract (verified against https://usemagpie.ai/docs/zh/plugins
  * on 2026-11-09):
