@@ -12,11 +12,18 @@
 
 In one sentence: use Tencent CloudBase models inside [Magpie](https://usemagpie.ai).
 
-Enter your CloudBase environment ID and API Key, and Magpie offers Hunyuan 4 to your AI clients as ordinary OpenAI-compatible models. **Since 0.3.0 chat calls the CloudBase AI API directly: there is no cloud function to deploy, and replies stream as they are generated.**
+Sign in with a **CloudBase console cookie** (one per account, with its own API address and a remark) and Magpie offers Hunyuan 4 to your AI clients as ordinary OpenAI-compatible models. Every account keeps its own login, tokens are renewed automatically, and Magpie moves a request to the next account when one is rate-limited. **Chat calls the CloudBase AI API directly: there is no cloud function to deploy, and replies stream as they are generated.**
 
-> Community project: not affiliated with Magpie or Tencent Cloud, and not reviewed or curated by Magpie. Your API Key stays on your own computer.
+> Community project: not affiliated with Magpie or Tencent Cloud, and not reviewed or curated by Magpie. Your cookie and tokens stay on your own computer.
 
-### ⚠️ Turn on plan deduction (套餐抵扣) first
+### ⚠️ Growth-plan quota or plan deduction
+
+There are two ways to pay for a call:
+
+1. **Console cookie (recommended, what this fork adds).** Calls carry a token minted from the CloudBase console login, which the gateway accepts as a first-party source, so the **Mini Program growth-plan gift token package** is what gets spent. Nothing to switch on per model.
+2. **Server API key.** Since December 24, 2026 the gift quota refuses these calls; they need 套餐抵扣 (plan deduction) on the model and spend your plan's resource points instead (personal plan: **40,000 points a month**).
+
+If you sign in with the API key, turn plan deduction on first:
 
 Since December 24, 2026, calls through this plugin no longer use the Mini Program growth plan's gift quota. They use your plan's resource points instead (personal plan: **40,000 points a month**). Without the switch, calls fail with 403.
 
@@ -37,11 +44,41 @@ Based on console prices on 2026-12-24, without cache discounts; `hy4` is at its 
 
 ## The short version
 
-1. In the CloudBase console, turn on 套餐抵扣 (plan deduction) for `hy4-flash`, as shown above.
-2. Install this plugin in Magpie and enter the environment ID and API Key.
-3. Pick `cloudbase/hy4-flash` in Cherry Studio, DSH, or another agent.
+1. Copy the console cookie (below) for each environment you want to use.
+2. Install this plugin in Magpie: `magpie plugin login cloudbase` → **CloudBase console cookie** → remark, API address, cookie.
+3. Pick `cloudbase/hy4-flash` in Cherry Studio, DSH, or another agent. Add more accounts by logging in again.
 
-**Upgrading from 0.2.x?** Update the plugin and refresh models in Magpie. Your saved environment ID and API Key keep working, so there is no need to sign in again. Chat no longer uses `aiProxy`: keep it until you are happy with 0.3.0, then delete it if nothing else uses it.
+## Console cookie accounts
+
+One login is one account. Each account keeps a remark (its name in Magpie's list), an API address and a cookie; Magpie runs every account separately, so adding an account is just logging in again.
+
+**Where the address comes from.** Type the environment id (`dick-d3gm6688u948d6601`) and the plugin builds `https://dick-d3gm6688u948d6601.api.tcloudbasegateway.com/v1/ai/cloudbase`. A full address works too, including one behind your own reverse proxy as long as its host is `<envId>.api.tcloudbasegateway.com`.
+
+**Where the cookie comes from.** Log in to <https://tcb.cloud.tencent.com>, open the browser's developer tools → any request → Request Headers → `Cookie`, and copy the whole line. It must contain `uin`, `skey` and `ownerUin`; a cookie missing `skey` answers `VERIFY_USER_FAILED`.
+
+**What the account stores.** The cookie, the address, your remark, the request headers, and the returned tokens. The access token lives two hours; the refresh token works once.
+
+**Renewal.** Five minutes before the access token expires the plugin renews it: first with the refresh token, and when that one was already spent (the console page uses the same one) it signs in with the cookie again. The new pair is written back to `~/.config/magpie/plugin-auth.json`. If a request is answered `401` before the expiry the plugin signs in with the cookie and retries that request once. Only a cookie that no longer works marks the account as needing a new sign-in.
+
+**Two accounts, one request each.** Accounts are independent: a request one account cannot serve (a `429` from the rate limiter, a `5xx`) is moved to the next account by Magpie's own failover, and the reply you get names the model you asked for. Point one request at a fixed account with `X-Magpie-Account: cloudbase/<account id>` (the ids come from `GET /v1/magpie/accounts`).
+
+**Quota.** `magpie quota cloudbase` shows the growth-plan Token package left per account, read from the console with the cookie.
+
+### Request headers (disguise)
+
+Every call is sent with the headers the official JS SDK sends, so CloudBase reads it as an SDK call:
+
+```json
+{
+  "User-Agent": "adapter-node/@cloudbase/js-sdk/3.11.4",
+  "X-SDK-Version": "@cloudbase/js-sdk/3.11.4",
+  "X-TCB-Source": ",tencentcloud"
+}
+```
+
+The login has an optional headers field: leave it empty for the default above, or paste a JSON object to override any of them (case-insensitive) or add more. `magpie plugin options cloudbase-bridge '{"headers":{...}}'` does the same for every account.
+
+**Upgrading from 0.2.x?** Update the plugin and refresh models in Magpie. Saved API-key sign-ins keep working. Chat no longer uses `aiProxy`: keep it until you are happy with the direct route, then delete it if nothing else uses it.
 
 ## How it works
 
@@ -49,7 +86,7 @@ Based on console prices on 2026-12-24, without cache discounts; `hy4` is at its 
 Agent ─► magpie gateway ─► plugin ─► CloudBase AI API ─► model
 ```
 
-The plugin calls `https://<envId>.api.tcloudbasegateway.com/v1/ai/cloudbase/chat/completions` with your API Key and passes the reply through as it arrives. Tencent's [official notice](https://docs.cloudbase.net/ai/ai-inspire-plan-usage-governance) allows this kind of call when it is paid with plan resource points.
+The plugin calls `https://<envId>.api.tcloudbasegateway.com/v1/ai/cloudbase/chat/completions` with the account's bearer token and passes the reply through as it arrives. A cookie account sends the console user token (and the SDK headers above), so the growth-plan gift package is spent; an API-key account sends the key and pays with plan resource points, as Tencent's [official notice](https://docs.cloudbase.net/ai/ai-inspire-plan-usage-governance) allows.
 
 ## Thinking levels (optional)
 
@@ -109,11 +146,13 @@ Download the image before the link expires. Each prompt requests a new image; hi
 **Why it appears as unofficial:** Since 2026-12-19, Magpie only curates packages maintained in `magpie-community`. A plugin kept in the author's own repository is shown under **Plugins → Discover → Unofficial, on GitHub** when the repository has the `magpie-plugin` topic, as this one does. That label is expected; it does not affect installing, signing in, or updates.
 
 ```bash
-magpie plugin add DaBinBinah/cloudbase-bridge   # or: the npm package opencode-cloudbase-bridge, or ./cloudbase-bridge for a local checkout
-magpie plugin login cloudbase
+magpie plugin add leakmyname/cloudbase-bridge   # or: the npm package opencode-cloudbase-bridge, or ./cloudbase-bridge for a local checkout
+magpie plugin login cloudbase                   # then choose "CloudBase console cookie"
 ```
 
-Login walks you through the API Key, the environment ID, the region (mainland China / international), and a function name that direct calls do not use (just press Enter). Models then appear as `cloudbase/hy4-flash`, `cloudbase/hy4`, and so on (if the `cloudbase` id is already taken, Magpie renames the provider to `cloudbase-plugin` — both prefixes work). CloudBase has no model-list API, so the plugin shows its built-in list; a model without plan deduction answers with 403.
+Login asks for the remark, the API address (environment id or full URL), the cookie and, optionally, custom request headers. Models then appear as `cloudbase/hy4-flash`, `cloudbase/hy4`, and so on (if the `cloudbase` id is already taken, Magpie renames the provider to `cloudbase-plugin` — both prefixes work). CloudBase has no model-list API, so the plugin shows its built-in list; a model the environment has not enabled answers with 403/404.
+
+The second method is still the old **CloudBase API Key (server-side)** sign-in, for a paid plan with 套餐抵扣 turned on.
 
 Sign out with `magpie plugin logout cloudbase`.
 
@@ -142,6 +181,7 @@ m plugin options cloudbase-bridge '{"gatewayBaseUrl":"http://127.0.0.1:8787","us
 
 | Option | What it does | Default |
 | --- | --- | --- |
+| `headers` | request headers for every account, merged over the SDK disguise above | the disguise |
 | `use_cloud_function` | send chat through your own `aiProxy` function, as 0.2.x did. Also the **Chat through the cloud function** toggle in the plugin panel | false |
 | `envId` / `region` / `functionName` | fallbacks beyond the login answers (handy under plain OpenCode, where the login prompts may not render) | — / `cn` / `aiProxy` |
 | `timeoutMs` | how long to wait for the first data, and then for each next piece of a streamed reply. A long reply that keeps arriving is not cut off | 150000 |
@@ -158,8 +198,8 @@ Errors come back as OpenAI-style `{ error: { message, code } }`, and the message
 
 | What you see | What it means |
 | --- | --- |
-| 403 `AI_CHANNEL_NOT_ALLOWED` | 套餐抵扣 is off for this model. Turn it on and wait up to 5 minutes |
-| 401 `INVALID_CREDENTIALS` / `PERMISSION_DENIED` | wrong API Key, or a Key from another environment |
+| 403 `AI_CHANNEL_NOT_ALLOWED` | the call came in as a server API key and 套餐抵扣 is off for this model. Sign in with a console cookie instead, or turn it on and wait up to 5 minutes |
+| 401 `INVALID_CREDENTIALS` / `PERMISSION_DENIED` | wrong API Key, a Key from another environment, or a cookie account whose cookie expired (sign in again) |
 | 403 / 404 `AI_MODEL_NOT_SUPPORTED` | the model is not available in your environment |
 | 429 `EXCEED_CONCURRENT_REQUEST_LIMIT` | another request is still running; keep `maxConcurrency` at 1 |
 | 429 `EXCEED_TOKEN_QUOTA_LIMIT` | the plan's points are used up |
@@ -171,7 +211,7 @@ More fixes are in [`docs/troubleshooting.md`](https://github.com/DaBinBinah/clou
 
 - The personal plan ran one request at a time in testing, so parallel agents wait in line;
 - agent loops resend the whole conversation at every step and use points quickly. Compact long conversations, and ask for a single pass when you do not need screenshot self-checks. The plugin already sends only the 2 newest tool screenshots (`historyImages`);
-- no remaining-points display: check the CloudBase console;
+- the growth-plan balance shown by `magpie quota cloudbase` is the package balance, which CloudBase updates with a delay of up to a few hours;
 - video and file input is not forwarded;
 - direct calls were tested on a mainland China personal plan. The international region has not been tested.
 

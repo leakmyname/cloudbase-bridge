@@ -33,7 +33,8 @@
  * Version & constants (single source of truth; no imports allowed —  *
  * this file is bundled standalone into dist/index.js).               *
  * ------------------------------------------------------------------ */
-export const PLUGIN_VERSION = "0.3.0";
+import { DEFAULT_MASK_HEADERS, cachedToken, forgetToken, loginWithCookie, maskHeaders, parseHeaders, readQuota, refreshWithToken, rememberToken, resolveAddress, } from "./account.js";
+export const PLUGIN_VERSION = "0.4.0";
 /** Requested provider id. If Magpie already uses it, the host renames the
  * provider to `cloudbase-plugin`; both prefixes are accepted on input. */
 const PROVIDER_ID = "cloudbase";
@@ -274,7 +275,7 @@ function invokeUrl(cfg, name = cfg.functionName) {
     return `${gatewayBase(cfg)}/v1/functions/${encodeURIComponent(name)}`;
 }
 function directUrl(cfg) {
-    return `${gatewayBase(cfg)}/v1/ai/cloudbase/chat/completions`;
+    return `${cfg.aiBaseUrl}/chat/completions`;
 }
 /**
  * Combine the agent's AbortSignal with our own timeout. Uses
@@ -1150,13 +1151,37 @@ function readMetadataString(metadata, key) {
     const value = metadata?.[key];
     return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
+/** The console cookie of an account: top level (cookie sign-in) or in the API-key metadata. */
+function accountCookie(auth) {
+    const top = typeof auth?.cookie === "string" && auth.cookie.trim() ? auth.cookie.trim() : undefined;
+    return top ?? readMetadataString(isPlainObject(auth?.metadata) ? auth.metadata : undefined, "cookie");
+}
+/** Headers an account asked for: its own (top level or metadata) over the plugin options. */
+function accountHeaders(auth, mergedOptions) {
+    const metadata = isPlainObject(auth?.metadata) ? auth.metadata : undefined;
+    return maskHeaders(parseHeaders(mergedOptions.headers), parseHeaders(auth?.headers), parseHeaders(metadata?.headers));
+}
 function resolveAccountConfig(auth, options, inputMagpieOptions) {
-    const apiKey = typeof auth?.key === "string" && auth.key.length > 0 ? auth.key : null;
-    if (!apiKey)
-        return null;
     const metadata = isPlainObject(auth?.metadata) ? auth.metadata : undefined;
     const mergedOptions = { ...(inputMagpieOptions ?? {}), ...(options ?? {}) };
-    const envId = readMetadataString(metadata, "envId") ?? readMetadataString(mergedOptions, "envId");
+    // A cookie sign-in keeps everything at the top level (the host stores
+    // what authorize returned as it is); an API-key sign-in keeps it in
+    // `metadata`. A cookie account without a token is still valid: the
+    // request path signs in with the cookie.
+    const cookie = accountCookie(auth);
+    const token = typeof auth?.access === "string" && auth.access.length > 0 ? auth.access
+        : typeof auth?.key === "string" && auth.key.length > 0 ? auth.key
+            : null;
+    if (!token && !cookie)
+        return null;
+    const addressInput = readMetadataString(auth, "baseUrl")
+        ?? readMetadataString(metadata, "baseUrl")
+        ?? readMetadataString(metadata, "apiUrl");
+    const envIdInput = readMetadataString(auth, "envId")
+        ?? readMetadataString(metadata, "envId")
+        ?? readMetadataString(mergedOptions, "envId");
+    const address = addressInput ? resolveAddress(addressInput) : null;
+    const envId = address?.envId ?? envIdInput;
     if (!envId || !isValidEnvId(envId))
         return null;
     const functionName = readMetadataString(metadata, "functionName")
@@ -1195,9 +1220,15 @@ function resolveAccountConfig(auth, options, inputMagpieOptions) {
         ? historyImagesRaw
         : DEFAULT_HISTORY_IMAGES;
     const gatewayBaseRaw = readMetadataString(mergedOptions, "gatewayBaseUrl");
+    const regionSuffix = region === "intl" ? GATEWAY_SUFFIX_INTL : GATEWAY_SUFFIX_CN;
+    const aiBaseUrl = (address?.baseUrl ?? `https://${envId}${regionSuffix}/v1/ai/cloudbase`).replace(/\/+$/, "");
     return {
-        apiKey,
+        apiKey: token ?? "",
         envId,
+        aiBaseUrl,
+        headers: accountHeaders(auth, mergedOptions),
+        cookie,
+        expires: typeof auth?.expires === "number" && Number.isFinite(auth.expires) ? auth.expires : undefined,
         functionName,
         region,
         timeoutMs,
@@ -1360,7 +1391,7 @@ class QueueTimeoutError extends Error {
 }
 const accountQueues = new Map();
 function accountKey(cfg) {
-    return `${cfg.envId}:${invokeUrl(cfg)}`;
+    return `${cfg.envId}:${cfg.aiBaseUrl}`;
 }
 /** Model ids the deployed function last advertised in ping, per account. */
 const accountModels = new Map();
@@ -1391,7 +1422,7 @@ function versionBelow(version, min) {
 }
 /** Image generation gets its own lane so a 20 s generation never stalls chat. */
 function getAccountQueue(cfg, lane = "chat") {
-    const key = `${cfg.envId}:${invokeUrl(cfg)}${lane === "image" ? ":image" : ""}`;
+    const key = `${accountKey(cfg)}${lane === "image" ? ":image" : ""}`;
     let queue = accountQueues.get(key);
     if (!queue) {
         queue = new ConcurrencyQueue();
@@ -1580,17 +1611,40 @@ async function bridgeFetch(input, init) {
         const finish = (attempt) => { clearTimeout(timer); return attempt; };
         arm();
         try {
-            const upstream = await fetch(directUrl(cfg), {
+            // A cookie account's token can be dead before it expires (the console
+            // page spends the refresh token, the account is signed out elsewhere).
+            // A 401 here signs in again with the cookie and the request is sent
+            // once more.
+            let token = cfg.apiKey;
+            let upstream = await fetch(directUrl(cfg), {
                 method: "POST",
                 headers: {
                     "content-type": "application/json",
                     accept: stream ? "text/event-stream" : "application/json",
-                    "user-agent": USER_AGENT,
-                    authorization: `Bearer ${cfg.apiKey}`,
+                    ...cfg.headers,
+                    authorization: `Bearer ${token}`,
                 },
                 body: payload,
                 signal: combineSignals(init?.signal, idle.signal),
             });
+            if (upstream.status === 401 && cfg.cookie && this.address) {
+                const fresh = await this.signInAgain?.();
+                if (fresh) {
+                    log("info", "console token was refused; signed in with the cookie again");
+                    token = fresh.access;
+                    upstream = await fetch(directUrl(cfg), {
+                        method: "POST",
+                        headers: {
+                            "content-type": "application/json",
+                            accept: stream ? "text/event-stream" : "application/json",
+                            ...cfg.headers,
+                            authorization: `Bearer ${token}`,
+                        },
+                        body: payload,
+                        signal: combineSignals(init?.signal, idle.signal),
+                    });
+                }
+            }
             if (!upstream.ok) {
                 const bodyObj = parseGatewayErrorBody(await upstream.text().catch(() => ""));
                 log("warn", `AI API failed status=${upstream.status} code=${bodyObj.code ?? "-"}`);
@@ -1671,6 +1725,7 @@ async function bridgeFetch(input, init) {
                     "content-type": "application/json",
                     accept: "application/json",
                     "user-agent": USER_AGENT,
+                    ...cfg.headers,
                     // The CloudBase API Key travels only in this request header, which is
                     // built here and never logged. Incoming gateway headers (which may
                     // carry it as well) are ignored, not echoed.
@@ -1847,6 +1902,7 @@ async function invokePing(cfg, signal) {
             "content-type": "application/json",
             accept: "application/json",
             "user-agent": USER_AGENT,
+            ...cfg.headers,
             authorization: `Bearer ${cfg.apiKey}`,
         },
         body: JSON.stringify({ action: "ping" }),
@@ -1964,6 +2020,98 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
                 }],
             methods: [
                 {
+                    type: "oauth",
+                    label: "云开发控制台 Cookie / CloudBase console cookie",
+                    prompts: [
+                        {
+                            type: "text",
+                            key: "remark",
+                            message: "备注 / Remark (账号名，显示在 Magpie 的账号列表里)",
+                            placeholder: "例如：小号 A",
+                            validate: (value) => (typeof value === "string" && value.trim() ? undefined : "备注不能为空 / A remark is required"),
+                        },
+                        {
+                            type: "text",
+                            key: "apiUrl",
+                            message: "API 地址 / API address (环境 ID，或完整的 …/v1/ai/cloudbase 地址)",
+                            placeholder: "your-env-id",
+                            validate: (value) => {
+                                const v = typeof value === "string" ? value.trim() : "";
+                                if (!resolveAddress(v))
+                                    return "填环境 ID，或 https://<环境ID>.api.tcloudbasegateway.com/v1/ai/cloudbase";
+                                return undefined;
+                            },
+                        },
+                        {
+                            type: "password",
+                            key: "cookie",
+                            message: "控制台 Cookie / Console cookie (登录 tcb.cloud.tencent.com 后整条复制)",
+                            validate: (value) => (typeof value === "string" && value.trim() ? undefined : "Cookie 不能为空 / A cookie is required"),
+                        },
+                        {
+                            type: "text",
+                            key: "headers",
+                            message: "请求头伪装（JSON，可留空用默认）/ Request headers (JSON, leave empty for the default)",
+                            placeholder: JSON.stringify(DEFAULT_MASK_HEADERS),
+                            validate: (value) => {
+                                const v = typeof value === "string" ? value.trim() : "";
+                                if (!v)
+                                    return undefined;
+                                try {
+                                    const parsed = JSON.parse(v);
+                                    return isPlainObject(parsed) ? undefined : "请求头要写成 JSON 对象 / Headers must be a JSON object";
+                                }
+                                catch {
+                                    return "请求头不是合法的 JSON / Headers are not valid JSON";
+                                }
+                            },
+                        },
+                    ],
+                    /**
+                     * Signs in: cookie → user token. Nothing is saved unless the
+                     * cookie really works, so a typo fails here with the reason
+                     * instead of later as a 401 in the middle of a chat.
+                     */
+                    async authorize(inputs, ctx) {
+                        const remark = readMetadataString(inputs, "remark") ?? "";
+                        const address = resolveAddress(readMetadataString(inputs, "apiUrl") ?? "");
+                        const cookie = readMetadataString(inputs, "cookie") ?? "";
+                        if (!address)
+                            return { type: "failed", error: "API 地址不对：填环境 ID，或 https://<环境ID>.api.tcloudbasegateway.com/v1/ai/cloudbase" };
+                        if (!cookie)
+                            return { type: "failed", error: "没有填 Cookie / No cookie given" };
+                        const headers = parseHeaders(inputs.headers);
+                        return {
+                            method: "auto",
+                            instructions: `正在用 Cookie 换取 ${address.envId} 的访问令牌… / Signing in to ${address.envId} with the cookie…`,
+                            async callback() {
+                                try {
+                                    const pair = await loginWithCookie(address, cookie, ctx?.signal);
+                                    rememberToken(address, cookie, pair);
+                                    log("info", `signed in to ${address.envId} (${remark})`);
+                                    return {
+                                        type: "success",
+                                        refresh: pair.refresh,
+                                        access: pair.access,
+                                        expires: pair.expires,
+                                        accountId: remark,
+                                        remark,
+                                        envId: address.envId,
+                                        baseUrl: address.baseUrl,
+                                        cookie,
+                                        headers,
+                                    };
+                                }
+                                catch (error) {
+                                    const reason = error instanceof Error ? error.message : String(error);
+                                    log("warn", `sign-in to ${address.envId} failed: ${reason}`);
+                                    return { type: "failed", error: `登录失败 / Sign-in failed: ${reason}` };
+                                }
+                            },
+                        };
+                    },
+                },
+                {
                     type: "api",
                     label: "CloudBase API Key (server-side)",
                     placeholder: "Paste your CloudBase server API Key",
@@ -2004,6 +2152,51 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
                     ],
                 },
             ],
+            // Renew a cookie account's token five minutes before it expires.
+            refreshLead: 5 * 60 * 1000,
+            /**
+             * Renewal of a cookie account. The refresh token works once, so the
+             * new pair is returned in full; the account's own fields come back
+             * too, because the host overwrites what is returned and does not
+             * merge it with what was stored. When the refresh token is spent
+             * (the console page used it) the cookie signs in again. Only a
+             * cookie that no longer works marks the account for re-login.
+             */
+            async refresh(auth, provider) {
+                if (auth?.type !== "oauth")
+                    return undefined;
+                const cookie = accountCookie(auth);
+                const address = resolveAddress(String(auth.baseUrl ?? auth.envId ?? ""));
+                if (!cookie || !address) {
+                    throw Object.assign(new Error("账号缺少 Cookie 或 API 地址，请重新登录 / The account has no cookie or API address; sign in again"), { signIn: "expired" });
+                }
+                let pair = await refreshWithToken(address, auth.refresh ?? "", undefined).catch(() => null);
+                if (pair) {
+                    log("debug", `token renewed for ${address.envId}`);
+                }
+                else {
+                    try {
+                        pair = await loginWithCookie(address, cookie);
+                        log("info", `refresh token was spent; signed in to ${address.envId} with the cookie again`);
+                    }
+                    catch (error) {
+                        const reason = error instanceof Error ? error.message : String(error);
+                        throw Object.assign(new Error(`Cookie 已失效，请重新登录 / The cookie no longer works: ${reason}`), { signIn: "expired" });
+                    }
+                }
+                rememberToken(address, cookie, pair);
+                return {
+                    access: pair.access,
+                    refresh: pair.refresh || (auth.refresh ?? ""),
+                    expires: pair.expires,
+                    accountId: auth.accountId,
+                    remark: auth.remark,
+                    envId: address.envId,
+                    baseUrl: address.baseUrl,
+                    cookie,
+                    headers: parseHeaders(auth.headers),
+                };
+            },
             async loader(getAuth) {
                 const auth = await getAuth().catch(() => undefined);
                 const cfg = resolveAccountConfig(auth, options, magpieOptions);
@@ -2012,6 +2205,15 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
                 if (cfg.gatewayBaseUrl) {
                     log("debug", "gatewayBaseUrl override active (testing only)");
                 }
+                const address = cfg.cookie ? resolveAddress(String(auth?.baseUrl ?? cfg.aiBaseUrl)) ?? undefined : undefined;
+                if (address && cfg.cookie) {
+                    // The host renews tokens before they expire; a token renewed
+                    // inside a request (after a 401) is used here until then.
+                    const hit = cachedToken(address, cfg.cookie);
+                    if (hit && hit.access !== cfg.apiKey)
+                        cfg.apiKey = hit.access;
+                }
+                const accountId = auth?.accountId ?? readMetadataString(isPlainObject(auth?.metadata) ? auth.metadata : undefined, "remark");
                 const context = {
                     cfg, log, imageEnabled, functionMode,
                     inlineImageEnabled: () => optionEnabled(INLINE_OPTION),
@@ -2019,11 +2221,71 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
                     rateLimitFallbackEnabled: () => input.magpie?.option?.(PROVIDER_ID, FALLBACK_OPTION)
                         ?? (options[FALLBACK_OPTION] ?? magpieOptions?.[FALLBACK_OPTION]) !== false,
                     imageDir: readMetadataString({ ...(magpieOptions ?? {}), ...options }, "imageDownloadDir") ?? DEFAULT_IMAGE_DIR,
+                    address,
+                    signInAgain: address && cfg.cookie
+                        ? async () => {
+                            try {
+                                const pair = await loginWithCookie(address, cfg.cookie);
+                                rememberToken(address, cfg.cookie, pair);
+                                cfg.apiKey = pair.access;
+                                cfg.expires = pair.expires;
+                                const set = input.client?.auth?.set;
+                                if (typeof set === "function" && auth) {
+                                    // Replace the whole record: the host does not merge.
+                                    await set({
+                                        path: { id: PROVIDER_ID },
+                                        body: { ...auth, access: pair.access, refresh: pair.refresh || (auth.refresh ?? ""), expires: pair.expires },
+                                    }).catch((error) => log("warn", `could not save the renewed token: ${error instanceof Error ? error.message : String(error)}`));
+                                }
+                                return pair;
+                            }
+                            catch (error) {
+                                log("warn", `cookie sign-in failed: ${error instanceof Error ? error.message : String(error)}`);
+                                forgetToken(address, cfg.cookie);
+                                return null;
+                            }
+                        }
+                        : undefined,
                 };
                 return {
                     baseURL: gatewayBase(cfg),
                     fetch: bridgeFetch.bind(context),
                 };
+            },
+            /** Growth-plan token package left for the account's environment. */
+            async usage(getAuth) {
+                const auth = await getAuth().catch(() => undefined);
+                const cookie = accountCookie(auth);
+                const envId = readMetadataString(auth, "envId")
+                    ?? readMetadataString(isPlainObject(auth?.metadata) ? auth.metadata : undefined, "envId");
+                if (!cookie || !envId)
+                    return { plan: "CloudBase", error: "这个账号没有 Cookie，查不到额度 / No cookie on this account" };
+                try {
+                    const quota = await readQuota(envId, cookie);
+                    if (!quota)
+                        return { plan: "CloudBase", error: "这个环境没有成长计划 Token 资源包 / No growth-plan token package" };
+                    const used = Math.max(0, quota.total - quota.left);
+                    const share = quota.total > 0 ? Math.min(100, (used / quota.total) * 100) : 0;
+                    const until = quota.until ? Date.parse(quota.until.replace(" ", "T") + "+08:00") : NaN;
+                    return {
+                        plan: "小程序成长计划 / Growth plan",
+                        user: auth?.accountId ?? envId,
+                        ...(Number.isFinite(until) ? { until: new Date(until).toISOString() } : {}),
+                        balance: `${quota.left.toLocaleString("en-US")} Token`,
+                        windows: [{
+                                name: "Token",
+                                used: share,
+                                display: `${quota.left.toLocaleString("en-US")} / ${quota.total.toLocaleString("en-US")} Token`,
+                                amount: used,
+                                limit: quota.total,
+                                unit: "Token",
+                            }],
+                    };
+                }
+                catch (error) {
+                    const reason = error instanceof Error ? error.message : String(error);
+                    return { plan: "CloudBase", error: reason };
+                }
             },
         },
         provider: {

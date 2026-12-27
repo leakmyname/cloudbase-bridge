@@ -200,18 +200,24 @@ test("DeepSeek and image models stay hidden by default but are still routed", as
 
 /* ---------------- loader & auth surface ---------------- */
 
-test("auth hook exposes provider id, api method and login prompts", async () => {
+test("auth hook exposes provider id, login methods and their prompts", async () => {
   const { hooks } = await makePlugin();
   assert.equal(hooks.auth.provider, "cloudbase");
-  const method = hooks.auth.methods[0];
-  assert.equal(method.type, "api");
-  const promptKeys = method.prompts.map((p) => p.key);
+  const [cookie, apiKey] = hooks.auth.methods;
+  assert.equal(cookie.type, "oauth");
+  assert.deepEqual(cookie.prompts.map((p) => p.key), ["remark", "apiUrl", "cookie", "headers"]);
+  assert.equal(cookie.prompts[1].validate("my-env-id"), undefined);
+  assert.notEqual(cookie.prompts[1].validate("https://example.com/v1"), undefined);
+  assert.equal(cookie.prompts[3].validate(""), undefined);
+  assert.notEqual(cookie.prompts[3].validate("not json"), undefined);
+  assert.equal(apiKey.type, "api");
+  const promptKeys = apiKey.prompts.map((p) => p.key);
   assert.deepEqual(promptKeys, ["envId", "region", "functionName"]);
-  assert.equal(method.prompts[0].validate("cloud1-abcdefgh"), undefined);
-  assert.notEqual(method.prompts[0].validate("bad id!"), undefined);
-  assert.equal(method.prompts[2].validate(""), undefined, "empty function name falls back to aiProxy");
-  assert.equal(method.prompts[2].validate("my_proxy-1"), undefined);
-  assert.notEqual(method.prompts[2].validate("1bad"), undefined);
+  assert.equal(apiKey.prompts[0].validate("cloud1-abcdefgh"), undefined);
+  assert.notEqual(apiKey.prompts[0].validate("bad id!"), undefined);
+  assert.equal(apiKey.prompts[2].validate(""), undefined, "empty function name falls back to aiProxy");
+  assert.equal(apiKey.prompts[2].validate("my_proxy-1"), undefined);
+  assert.notEqual(apiKey.prompts[2].validate("1bad"), undefined);
 });
 
 test("loader returns empty config when not signed in", async () => {

@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [SemVer](https://semver.org/).
 
+## [0.4.0] - 2026-12-28
+
+- **Console cookie sign-in, one account per login.** Each account keeps its own remark, API address and cookie, so you can add several CloudBase environments and let Magpie move a request to the next account when one is rate-limited. The old server API-key sign-in stays available as a second method.
+- **Automatic token renewal.** Access tokens last two hours; `auth.refresh` trades the single-use refresh token for a new pair, falling back to the cookie when the refresh token was already spent, and writes all account fields back. A `401` on a live request signs in with the cookie and retries once.
+- **SDK disguise headers by default** (`User-Agent: adapter-node/@cloudbase/js-sdk/3.11.4`, `X-SDK-Version: @cloudbase/js-sdk/3.11.4`, `X-TCB-Source: ,tencentcloud`), overridable per login or with the `headers` option.
+- **Growth-plan quota per account** in `magpie quota cloudbase`, read from the console with the account's cookie.
+- Calls signed in with a console cookie spend the growth-plan token package; API-key calls still use plan resource points.
+
 ## [0.3.0] - 2026-12-24
 
 - **Chat no longer needs a cloud function.** The plugin calls the CloudBase AI API directly with the environment ID and API Key you already saved. Since plugin calls are now paid with plan points either way, the `aiProxy` step only added cost and delay. Existing users update the plugin and refresh models; no new sign-in is needed.

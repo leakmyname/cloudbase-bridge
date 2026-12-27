@@ -123,11 +123,16 @@ await okAsync("config hook declares the cloudbase provider with the model catalo
   assert.equal(provider.models.hy4.tool_call, true);
 });
 
-ok("auth hook shape: provider id, api method, prompts", () => {
+ok("auth hook shape: provider id, cookie and API key methods, prompts", () => {
   assert.equal(hooks.auth.provider, "cloudbase");
-  const method = hooks.auth.methods[0];
-  assert.equal(method.type, "api");
-  assert.ok(Array.isArray(method.prompts) && method.prompts.some((p) => p.key === "envId"));
+  const [cookie, apiKey] = hooks.auth.methods;
+  assert.equal(cookie.type, "oauth");
+  assert.deepEqual(cookie.prompts.map((p) => p.key), ["remark", "apiUrl", "cookie", "headers"]);
+  assert.equal(typeof cookie.authorize, "function");
+  assert.equal(typeof hooks.auth.refresh, "function");
+  assert.equal(typeof hooks.auth.usage, "function");
+  assert.equal(apiKey.type, "api");
+  assert.ok(Array.isArray(apiKey.prompts) && apiKey.prompts.some((p) => p.key === "envId"));
 });
 
 // Spin up the mock gateway and run the loader end-to-end through it.

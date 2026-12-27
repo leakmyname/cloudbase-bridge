@@ -29,7 +29,7 @@
  * - `dist/` must be committed so the GitHub-topic discovery path can load
  *   the plugin straight from the repository.
  */
-export declare const PLUGIN_VERSION: "0.3.0";
+export declare const PLUGIN_VERSION: "0.4.0";
 /**
  * Model catalog (text chat models).
  *
@@ -66,11 +66,30 @@ type Json = Record<string, unknown>;
 interface AuthData {
     type?: string;
     key?: string;
+    /** Console-account sign-in (cookie login): fields are stored at the top level. */
+    accountId?: string;
+    remark?: string;
+    envId?: string;
+    baseUrl?: string;
+    cookie?: string;
+    headers?: Record<string, string>;
+    access?: string;
+    refresh?: string;
+    expires?: number;
     metadata?: Record<string, unknown>;
 }
 interface AccountConfig {
+    /** Bearer token: the console user token, or a server API key. */
     apiKey: string;
     envId: string;
+    /** Address of the AI endpoint; `directUrl` is `{aiBaseUrl}/chat/completions`. */
+    aiBaseUrl: string;
+    /** Headers every request to CloudBase is sent with. */
+    headers: Record<string, string>;
+    /** Console cookie of the account; only set for a cookie sign-in. */
+    cookie?: string;
+    /** When the bearer token stops working (ms), for a cookie account. */
+    expires?: number;
     functionName: string;
     region: "cn" | "intl";
     timeoutMs: number;
@@ -90,6 +109,24 @@ interface PluginInput {
                 message: string;
                 service?: string;
             }) => Promise<unknown>;
+        };
+        auth?: {
+            set?: (opts: {
+                path?: {
+                    id?: string;
+                };
+                body?: unknown;
+            }) => Promise<unknown>;
+            remove?: (opts: {
+                path?: {
+                    id?: string;
+                };
+            }) => Promise<unknown>;
+            lock?: (opts: {
+                path?: {
+                    id?: string;
+                };
+            }, fn: (stored: unknown) => unknown) => Promise<unknown>;
         };
     };
     project?: unknown;
@@ -268,12 +305,90 @@ export declare const CloudbaseBridge: (input?: PluginInput, options?: PluginOpti
             default: boolean;
             filtersModels?: undefined;
         })[];
-        methods: {
+        methods: ({
+            type: string;
+            label: string;
+            prompts: Array<Record<string, unknown>>;
+            /**
+             * Signs in: cookie → user token. Nothing is saved unless the
+             * cookie really works, so a typo fails here with the reason
+             * instead of later as a 401 in the middle of a chat.
+             */
+            authorize(inputs: Record<string, unknown>, ctx?: {
+                signal?: AbortSignal;
+            }): Promise<{
+                type: string;
+                error: string;
+                method?: undefined;
+                instructions?: undefined;
+                callback?: undefined;
+            } | {
+                method: string;
+                instructions: string;
+                callback(): Promise<{
+                    type: string;
+                    refresh: string;
+                    access: string;
+                    expires: number;
+                    accountId: string;
+                    remark: string;
+                    envId: string;
+                    baseUrl: string;
+                    cookie: string;
+                    headers: Record<string, string>;
+                    error?: undefined;
+                } | {
+                    type: string;
+                    error: string;
+                    refresh?: undefined;
+                    access?: undefined;
+                    expires?: undefined;
+                    accountId?: undefined;
+                    remark?: undefined;
+                    envId?: undefined;
+                    baseUrl?: undefined;
+                    cookie?: undefined;
+                    headers?: undefined;
+                }>;
+                type?: undefined;
+                error?: undefined;
+            }>;
+            placeholder?: undefined;
+        } | {
             type: string;
             label: string;
             placeholder: string;
             prompts: Array<Record<string, unknown>>;
-        }[];
+            /**
+             * Signs in: cookie → user token. Nothing is saved unless the
+             * cookie really works, so a typo fails here with the reason
+             * instead of later as a 401 in the middle of a chat.
+             */
+            authorize?: undefined;
+        })[];
+        refreshLead: number;
+        /**
+         * Renewal of a cookie account. The refresh token works once, so the
+         * new pair is returned in full; the account's own fields come back
+         * too, because the host overwrites what is returned and does not
+         * merge it with what was stored. When the refresh token is spent
+         * (the console page used it) the cookie signs in again. Only a
+         * cookie that no longer works marks the account for re-login.
+         */
+        refresh(auth: AuthData, provider?: {
+            id?: string;
+            models?: Record<string, Json>;
+        }): Promise<{
+            access: string;
+            refresh: string;
+            expires: number;
+            accountId: string | undefined;
+            remark: string | undefined;
+            envId: string;
+            baseUrl: string;
+            cookie: string;
+            headers: Record<string, string>;
+        } | undefined>;
         loader(getAuth: () => Promise<AuthData | undefined>): Promise<{
             baseURL?: undefined;
             fetch?: undefined;
@@ -285,6 +400,25 @@ export declare const CloudbaseBridge: (input?: PluginInput, options?: PluginOpti
                 body?: unknown;
                 signal?: AbortSignal;
             } | undefined) => Promise<Response>;
+        }>;
+        /** Growth-plan token package left for the account's environment. */
+        usage(getAuth: () => Promise<AuthData | undefined>): Promise<{
+            plan: string;
+            error: string;
+        } | {
+            balance: string;
+            windows: {
+                name: string;
+                used: number;
+                display: string;
+                amount: number;
+                limit: number;
+                unit: string;
+            }[];
+            until?: string | undefined;
+            plan: string;
+            user: string;
+            error?: undefined;
         }>;
     };
     provider: {
@@ -302,7 +436,7 @@ export declare const CloudbaseBridge: (input?: PluginInput, options?: PluginOpti
     };
 }>;
 export declare const _internal: {
-    PLUGIN_VERSION: "0.3.0";
+    PLUGIN_VERSION: "0.4.0";
     PROVIDER_ID: string;
     DEFAULT_FUNCTION_NAME: string;
     DEFAULT_TIMEOUT_MS: number;

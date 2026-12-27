@@ -12,11 +12,18 @@
 
 一句话：把腾讯云开发 CloudBase 的模型接进 [Magpie](https://usemagpie.ai)。
 
-填好云开发的环境 ID 和 API Key，Magpie 就能把混元 4 提供给各种 AI 客户端，用起来和普通的 OpenAI 兼容接口一样。**从 0.3.0 起，聊天直接调用 CloudBase AI 接口：不用再部署云函数，回复边生成边显示。**
+用**云开发控制台的 Cookie** 登录（每个账号一份 Cookie、一个 API 地址、一个备注），Magpie 就能把混元 4 提供给各种 AI 客户端，用起来和普通的 OpenAI 兼容接口一样。每个账号各自登录、各自续期；一个号被限流，Magpie 会自动换下一个号。**聊天直接调用 CloudBase AI 接口：不用部署云函数，回复边生成边显示。**
 
-> 社区项目：不是腾讯或 Magpie 的官方项目。API Key 只保存在你自己的电脑上。
+> 社区项目：不是腾讯或 Magpie 的官方项目。Cookie 和令牌只保存在你自己的电脑上。
 
-### ⚠️ 使用前请先打开模型的「套餐抵扣」
+### ⚠️ 额度从哪出：控制台 Cookie 或套餐抵扣
+
+调用有两种付钱方式：
+
+1. **控制台 Cookie（推荐，本分支新增）**。用控制台登录态换出来的令牌调用，网关按「控制台来源」放行，扣的是**小程序成长计划的赠送 Token 资源包**，不用逐个模型开开关。
+2. **服务端 API Key**。2026 年 12 月 24 日起赠送额度不再认这种调用，需要给模型打开「套餐抵扣」，改扣套餐资源点（个人版每月 **4 万点**）。
+
+用 API Key 登录的话，请先打开「套餐抵扣」：
 
 2026 年 12 月 24 日起，经插件的调用不再使用小程序成长计划的赠送额度，改为消耗套餐资源点（个人版每月 **4 万点**）。没打开开关，调用会直接失败（403）。
 
@@ -35,11 +42,39 @@
 
 ## 三步就能用
 
-1. 在云开发控制台打开 `hy4-flash` 的「套餐抵扣」（见上图）；
-2. 在 Magpie 里安装这个插件，填环境 ID 和 API Key；
-3. 在 Cherry Studio、DSH 或其他 agent 里选用 `cloudbase/hy4-flash`。
+1. 复制控制台 Cookie（见下），有几个环境就复制几份；
+2. 在 Magpie 里安装这个插件：`magpie plugin login cloudbase` → 选「云开发控制台 Cookie」→ 依次填备注、API 地址、Cookie；
+3. 在 Cherry Studio、DSH 或其他 agent 里选用 `cloudbase/hy4-flash`。要加账号就再登录一次。
 
-**从 0.2.x 升级？** 更新插件，再到 Magpie 点「重新获取模型」就行。原来的环境 ID 和 API Key 继续有效，不用重新登录。聊天不再使用 `aiProxy` 云函数：建议先留着，等 0.3.0 用稳了，确认没有别的地方在用再删。
+## 控制台 Cookie 账号
+
+一次登录就是一个账号，每个账号保存备注（在 Magpie 账号列表里显示的名字）、API 地址、Cookie 和请求头。Magpie 把每个账号分开跑，加账号就是再登录一次。
+
+**API 地址怎么填。** 直接填环境 ID（如 `dick-d3gm6688u948d6601`），插件会拼出 `https://dick-d3gm6688u948d6601.api.tcloudbasegateway.com/v1/ai/cloudbase`。填完整地址也行；想用自己的反代，地址的域名得是 `<环境ID>.api.tcloudbasegateway.com`。
+
+**Cookie 怎么拿。** 浏览器登录 <https://tcb.cloud.tencent.com>，按 F12 → 任意一个请求 → 请求头里的 `Cookie`，整条复制。里面必须有 `uin`、`skey`、`ownerUin`；缺 `skey` 会报 `VERIFY_USER_FAILED`。
+
+**账号里存了什么。** Cookie、API 地址、备注、请求头，以及换到的令牌。访问令牌 2 小时过期，refresh token 只能用一次。
+
+**令牌怎么续。** 访问令牌到期前 5 分钟，插件自动续期：先用 refresh token 换；refresh token 已经被用掉（控制台页面也在用同一个）就改用 Cookie 重新登录。新的令牌会写回 `~/.config/magpie/plugin-auth.json`。如果请求在到期前就收到 `401`，插件会用 Cookie 重新登录并把这次请求重发一次。只有 Cookie 本身失效，账号才会被标记成需要重新登录。
+
+**多账号怎么轮。** 账号之间互相独立：某个账号答不上来的请求（限流 `429`、服务端 `5xx`），Magpie 会自己换下一个账号重试。想让某个请求只走指定的账号，带上 `X-Magpie-Account: cloudbase/<账号 id>`，账号 id 从 `GET /v1/magpie/accounts` 里查。
+
+**额度。** `magpie quota cloudbase` 会用 Cookie 查每个账号成长计划 Token 资源包的余额。
+
+### 请求头伪装
+
+每次调用都带上官方 JS SDK 的那组请求头，让 CloudBase 把它当成 SDK 调用：
+
+```json
+{
+  "User-Agent": "adapter-node/@cloudbase/js-sdk/3.11.4",
+  "X-SDK-Version": "@cloudbase/js-sdk/3.11.4",
+  "X-TCB-Source": ",tencentcloud"
+}
+```
+
+登录时有一项可选的请求头：留空就用上面这组默认的；填一个 JSON 对象就能覆盖其中任意一项（不区分大小写）或加新的。想让所有账号都用同一组，可以 `magpie plugin options cloudbase-bridge '{"headers":{...}}'`。
 
 ## 工作方式
 
@@ -47,7 +82,7 @@
 Agent ─► magpie 网关 ─► 插件 ─► CloudBase AI 接口 ─► 模型
 ```
 
-插件用你的 API Key 调用 `https://<环境ID>.api.tcloudbasegateway.com/v1/ai/cloudbase/chat/completions`，收到多少就转发多少。腾讯的[官方公告](https://docs.cloudbase.net/ai/ai-inspire-plan-usage-governance)允许这种调用，费用从套餐资源点里扣。
+插件用账号的令牌调用 `https://<环境ID>.api.tcloudbasegateway.com/v1/ai/cloudbase/chat/completions`，收到多少就转发多少。Cookie 账号发的是控制台用户令牌（外加上面那组 SDK 请求头），扣成长计划赠送额度；API Key 账号发的是 Key，按腾讯[官方公告](https://docs.cloudbase.net/ai/ai-inspire-plan-usage-governance)从套餐资源点里扣。
 
 ## 思考档位（可选）
 
@@ -97,21 +132,25 @@ Agent ─► magpie 网关 ─► 插件 ─► CloudBase AI 接口 ─► 模�
 
 ## 准备工作
 
-1. 一个使用资源点套餐的 CloudBase 环境，并给要用的模型打开「套餐抵扣」；
-2. 一个服务端 API Key：在控制台「环境设置 → API Key」创建。
+1. 一个 CloudBase 环境；
+2. 这个环境控制台的 Cookie（见上面「控制台 Cookie 账号」）。
 
-> API Key 是整个环境的最高权限凭证，只保存在你本机的 Magpie 认证存储里（`~/.config/magpie/plugin-auth.json`，权限 600），不要写进任何文件或交给别人。
+要用 API Key 登录的话，还需要给模型打开「套餐抵扣」，并在控制台「环境设置 → API Key」创建一个服务端 Key。
+
+> Cookie 和 API Key 都只保存在你本机的 Magpie 认证存储里（`~/.config/magpie/plugin-auth.json`，权限 600），不要写进任何文件或交给别人。
 
 ## 安装和登录
 
 **为什么显示「非官方 / 未审核」：** 从 2026-12-19 起，Magpie 官方列表只收录 `magpie-community` 自己维护的插件。放在作者自己仓库里的插件，只要仓库带有 `magpie-plugin` topic，就会显示在「插件 → 发现 → 非官方插件 · GitHub」。本项目已经按要求配置；这个标识不影响安装、登录、使用或更新。
 
 ```bash
-magpie plugin add DaBinBinah/cloudbase-bridge   # 也可：npm 包 opencode-cloudbase-bridge，或 ./cloudbase-bridge 本地加载
-magpie plugin login cloudbase
+magpie plugin add leakmyname/cloudbase-bridge   # 也可：npm 包 opencode-cloudbase-bridge，或 ./cloudbase-bridge 本地加载
+magpie plugin login cloudbase                   # 选「云开发控制台 Cookie」
 ```
 
-登录时会依次问：API Key、环境 ID、区域（中国大陆 / 国际站）、云函数名（直连用不到，直接回车）。之后模型就会出现在供应商列表里，名字是 `cloudbase/hy4-flash`、`cloudbase/hy4` 这样（如果 `cloudbase` 这个 id 被占了，Magpie 会自动改叫 `cloudbase-plugin`，两种前缀都能用）。CloudBase 没有查询模型列表的接口，所以插件显示的是内置列表；没打开「套餐抵扣」的模型，调用时会返回 403。
+登录时会依次问：备注、API 地址（环境 ID 或完整地址）、Cookie，以及可选的自定义请求头。之后模型就会出现在供应商列表里，名字是 `cloudbase/hy4-flash`、`cloudbase/hy4` 这样（如果 `cloudbase` 这个 id 被占了，Magpie 会自动改叫 `cloudbase-plugin`，两种前缀都能用）。CloudBase 没有查询模型列表的接口，所以插件显示的是内置列表；环境里没开的模型，调用时会返回 403/404。
+
+第二种登录方式还是老的「CloudBase API Key（服务端）」，适合已开套餐抵扣的付费套餐。
 
 登出：`magpie plugin logout cloudbase`。
 
@@ -140,6 +179,7 @@ m plugin options cloudbase-bridge '{"gatewayBaseUrl":"http://127.0.0.1:8787","us
 
 | 选项 | 作用 | 默认 |
 | --- | --- | --- |
+| `headers` | 所有账号的请求头，会覆盖上面那组 SDK 伪装头里的同名项 | 上面那组伪装头 |
 | `use_cloud_function` | 像 0.2.x 那样，让聊天经过你自己的 `aiProxy` 云函数。也可在插件面板打开「通过云函数聊天」 | false |
 | `envId` / `region` / `functionName` | 登录信息之外的后备值（纯 OpenCode 环境下登录提问不一定有，可以用它兜底） | — / `cn` / `aiProxy` |
 | `timeoutMs` | 等第一段数据、以及流式回复中每两段数据之间的最长等待。只要还在持续输出，再长的回复也不会被掐断 | 150000 |
@@ -156,8 +196,8 @@ m plugin options cloudbase-bridge '{"gatewayBaseUrl":"http://127.0.0.1:8787","us
 
 | 看到的错误 | 意思和处理办法 |
 | --- | --- |
-| 403 `AI_CHANNEL_NOT_ALLOWED` | 这个模型没打开「套餐抵扣」。打开后最长等 5 分钟 |
-| 401 `INVALID_CREDENTIALS` / `PERMISSION_DENIED` | API Key 不对，或者是别的环境的 Key |
+| 403 `AI_CHANNEL_NOT_ALLOWED` | 这次调用是以服务端 API Key 的身份进来的，而模型没打开「套餐抵扣」。改用控制台 Cookie 登录，或打开开关后等 5 分钟 |
+| 401 `INVALID_CREDENTIALS` / `PERMISSION_DENIED` | API Key 不对、用了别的环境的 Key，或者 Cookie 账号的 Cookie 过期了（重新登录） |
 | 403 / 404 `AI_MODEL_NOT_SUPPORTED` | 你的环境不支持这个模型 |
 | 429 `EXCEED_CONCURRENT_REQUEST_LIMIT` | 还有别的请求在跑，`maxConcurrency` 请保持 1 |
 | 429 `EXCEED_TOKEN_QUOTA_LIMIT` | 套餐资源点用完了 |
@@ -169,7 +209,7 @@ m plugin options cloudbase-bridge '{"gatewayBaseUrl":"http://127.0.0.1:8787","us
 
 - 实测个人版同一时间只能跑 1 个请求，多个 agent 同时用时会排队；
 - agent 每走一步都会重发整段对话，资源点消耗很快。对话太长时请压缩上下文；不需要截图自检时，在提示词里写明「生成一次即可」。插件默认只发最近 2 张工具截图（`historyImages`）；
-- 插件里看不到剩余资源点，请到云开发控制台查看；
+- `magpie quota cloudbase` 显示的成长计划余额是资源包余额，腾讯那边要过几个小时才更新，别拿它判断现在还能不能用；
 - 不转发视频和文件输入；
 - 直连只在中国大陆的个人版环境实测过，国际站还没有测试。
 
