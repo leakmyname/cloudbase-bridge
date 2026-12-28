@@ -1448,7 +1448,11 @@ function resolveAccountConfig(
 
   const gatewayBaseRaw = readMetadataString(mergedOptions, "gatewayBaseUrl");
   const regionSuffix = region === "intl" ? GATEWAY_SUFFIX_INTL : GATEWAY_SUFFIX_CN;
-  const aiBaseUrl = (address?.baseUrl ?? `https://${envId}${regionSuffix}/v1/ai/cloudbase`).replace(/\/+$/, "");
+  // A testing-only override sends direct calls to that gateway too, as the
+  // README promises; otherwise the account's own address wins.
+  const aiBaseUrl = (gatewayBaseRaw
+    ? `${gatewayBaseRaw.replace(/\/+$/, "")}/v1/ai/cloudbase`
+    : address?.baseUrl ?? `https://${envId}${regionSuffix}/v1/ai/cloudbase`).replace(/\/+$/, "");
 
   return {
     apiKey: token ?? "",
