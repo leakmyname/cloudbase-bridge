@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [SemVer](https://semver.org/).
 
+## [0.4.1] - 2026-12-30
+
+- **The console cookie and the refresh token are separate credentials, and the plugin now treats them that way.** A cookie whose `skey` the console rejects no longer removes the account: renewal keeps working through the refresh token, and a `401` during a request is retried after renewing with the refresh token (not only with the cookie). This fixes "Cookie 已失效，请重新登录" appearing while calls still worked.
+- A renewal that fails with a network error or a 5xx is reported as a temporary problem and the account stays signed in; only a rejection by the gateway marks it for a new sign-in.
+- The sign-in error now says which credential failed: the refresh token, the cookie, or both.
+- The quota reading says so when the cookie is dead: the balance needs the console cookie, but calls keep working.
+- The testing-only `gatewayBaseUrl` option now also redirects direct AI calls, as its documentation already said.
+
 ## [0.4.0] - 2026-12-28
 
 - **Console cookie sign-in, one account per login.** Each account keeps its own remark, API address and cookie, so you can add several CloudBase environments and let Magpie move a request to the next account when one is rate-limited. The old server API-key sign-in stays available as a second method.

@@ -285,21 +285,42 @@ export async function loginWithCookie(
   return pair;
 }
 
-/** Trades the single-use refresh token for a new pair; null when it is spent. */
+/**
+ * What a refresh attempt came to. `spent` means the gateway no longer takes
+ * this refresh token (it was rotated by another program, or it expired) —
+ * only then is the cookie needed. `transient` means the answer says nothing
+ * about the token (network trouble, a 5xx, a body without a token) and the
+ * account must not be marked as needing a new sign-in.
+ */
+export type RefreshOutcome =
+  | { pair: TokenPair; failure?: undefined }
+  | { pair?: undefined; failure: { kind: "spent" | "transient"; detail: string } };
+
+/** Trades the refresh token for a new pair, saying why it could not. */
 export async function refreshWithToken(
   address: ResolvedAddress,
   refreshToken: string,
   signal?: AbortSignal,
-): Promise<TokenPair | null> {
-  if (!refreshToken) return null;
-  const { status, text: raw } = await postJson(
-    `${address.gateway}/auth/v1/token`,
-    { grant_type: "refresh_token", refresh_token: refreshToken },
-    {},
-    signal,
-  );
-  if (status >= 300) return null;
-  return toPair(parseJson(raw));
+): Promise<RefreshOutcome> {
+  if (!refreshToken) return { failure: { kind: "spent", detail: "没有保存 refresh token" } };
+  let status: number;
+  let raw: string;
+  try {
+    ({ status, text: raw } = await postJson(
+      `${address.gateway}/auth/v1/token`,
+      { grant_type: "refresh_token", refresh_token: refreshToken },
+      {},
+      signal,
+    ));
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { failure: { kind: "transient", detail: `请求没发出去：${reason}` } };
+  }
+  if (status >= 500) return { failure: { kind: "transient", detail: `HTTP ${status}：${short(raw, 120)}` } };
+  if (status >= 300) return { failure: { kind: "spent", detail: `HTTP ${status}：${short(raw, 160)}` } };
+  const pair = toPair(parseJson(raw));
+  if (!pair) return { failure: { kind: "transient", detail: `HTTP 200 但正文里没有 access_token：${short(raw, 120)}` } };
+  return { pair };
 }
 
 /* ------------------------------------------------------------------ *

@@ -205,6 +205,63 @@ test("refresh: a dead cookie marks the account for sign-in", async () => {
   }
 });
 
+test("refresh: a dead cookie is fine while the refresh token still works", async () => {
+  // The cookie and the refresh token are separate credentials: a `skey`
+  // that the console rejects no longer matters as long as the refresh
+  // token can be traded for a new pair.
+  const cloud = fakeCloud();
+  try {
+    const hooks = await CloudbaseBridge({ client: { app: { log: async () => {} } } }, {});
+    const renewed = await hooks.auth.refresh(account({ cookie: "uin=o1; skey=dead; ownerUin=O1" }));
+    assert.equal(renewed.access, "access-2");
+    assert.equal(renewed.refresh, "refresh-2");
+    const urls = cloud.state.calls.map((c) => c.url);
+    assert.ok(urls.some((u) => u.endsWith("/auth/v1/token")), "the refresh token is tried");
+    assert.equal(urls.some((u) => /GetUserTicket/.test(u)), false, "the dead cookie is not needed");
+  } finally {
+    cloud.restore();
+  }
+});
+
+test("refresh: a network failure keeps the account instead of marking it", async () => {
+  // A 5xx says nothing about the credentials; the account must stay signed
+  // in and the host will try again.
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/auth/v1/token")) return new Response("<html>bad gateway</html>", { status: 502 });
+    throw new Error("the cookie endpoint must not be needed");
+  };
+  try {
+    const hooks = await CloudbaseBridge({ client: { app: { log: async () => {} } } }, {});
+    await assert.rejects(hooks.auth.refresh(account()), (error) => {
+      assert.equal(error.signIn, undefined, "a temporary failure must not mark the account");
+      assert.match(error.message, /temporarily|暂时/);
+      return true;
+    });
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("refresh: both credentials refused marks the account, and says which failed", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).endsWith("/auth/v1/token")) return json({ error: "invalid_grant", error_description: "invalid refresh token" }, 400);
+    return json({ code: "VERIFY_USER_FAILED", msg: "check skey failed" });
+  };
+  try {
+    const hooks = await CloudbaseBridge({ client: { app: { log: async () => {} } } }, {});
+    await assert.rejects(hooks.auth.refresh(account()), (error) => {
+      assert.equal(error.signIn, "expired");
+      assert.match(error.message, /refresh token/, "the message names the refresh token");
+      assert.match(error.message, /Cookie/, "the message names the cookie");
+      return true;
+    });
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
 test("fetch: masked headers and the user token reach the AI API", async () => {
   const cloud = fakeCloud();
   try {
@@ -289,5 +346,44 @@ test("models: every catalog model is listed for a cookie account", async () => {
   for (const id of ["hy4-flash", "hy4", "hy3", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017"]) {
     assert.ok(models[id], `${id} should be listed`);
     assert.equal(models[id].disabled, undefined);
+  }
+});
+
+test("fetch: a 401 with a dead cookie is recovered through the refresh token alone", async () => {
+  // The cookie's skey was rejected by the console but the refresh token is
+  // its own credential: the refused access token is replaced without the
+  // cookie, and the request is retried.
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    calls.push(u);
+    if (u.endsWith("/auth/v1/token")) {
+      return json({ access_token: "access-9", refresh_token: "refresh-9", expires_in: 7200 });
+    }
+    if (u.includes("GetUserTicket")) return json({ code: "VERIFY_USER_FAILED", msg: "check skey failed" });
+    if (u === `${BASE}/chat/completions`) {
+      const auth = init.headers?.authorization ?? "";
+      if (auth === "Bearer access-9") {
+        return json({ id: "c1", object: "chat.completion", model: "hy4-flash", choices: [{ index: 0, message: { role: "assistant", content: "收到" }, finish_reason: "stop" }], usage: { total_tokens: 3 } });
+      }
+      return json({ code: "ACCESS_TOKEN_EXPIRED", message: "expired" }, 401);
+    }
+    throw new Error(`unexpected ${u}`);
+  };
+  try {
+    const saved = [];
+    const client = { app: { log: async () => {} }, auth: { set: async (opts) => { saved.push(opts); return { data: true }; } } };
+    const { loader } = await signedIn(account({ cookie: "uin=o1; skey=dead; ownerUin=O1", access: "stale" }), {}, client);
+    const res = await loader.fetch(`${BASE}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "hy4-flash", messages: [{ role: "user", content: "hi" }] }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(calls.filter((u) => u.includes("GetUserTicket")).length, 0, "the dead cookie is never asked");
+    assert.equal(saved[0].body.access, "access-9");
+    assert.equal(saved[0].body.refresh, "refresh-9");
+  } finally {
+    globalThis.fetch = original;
   }
 });

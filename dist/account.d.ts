@@ -71,8 +71,25 @@ export declare function parseHeaders(input: unknown): Record<string, string>;
 export declare function maskHeaders(...overrides: Array<Record<string, string> | undefined>): Record<string, string>;
 /** Signs in with the console cookie. Throws with a readable reason. */
 export declare function loginWithCookie(address: ResolvedAddress, cookie: string, signal?: AbortSignal): Promise<TokenPair>;
-/** Trades the single-use refresh token for a new pair; null when it is spent. */
-export declare function refreshWithToken(address: ResolvedAddress, refreshToken: string, signal?: AbortSignal): Promise<TokenPair | null>;
+/**
+ * What a refresh attempt came to. `spent` means the gateway no longer takes
+ * this refresh token (it was rotated by another program, or it expired) —
+ * only then is the cookie needed. `transient` means the answer says nothing
+ * about the token (network trouble, a 5xx, a body without a token) and the
+ * account must not be marked as needing a new sign-in.
+ */
+export type RefreshOutcome = {
+    pair: TokenPair;
+    failure?: undefined;
+} | {
+    pair?: undefined;
+    failure: {
+        kind: "spent" | "transient";
+        detail: string;
+    };
+};
+/** Trades the refresh token for a new pair, saying why it could not. */
+export declare function refreshWithToken(address: ResolvedAddress, refreshToken: string, signal?: AbortSignal): Promise<RefreshOutcome>;
 /** Growth-plan token package left for the environment; null when there is none. */
 export declare function readQuota(envId: string, cookie: string, signal?: AbortSignal): Promise<QuotaReading | null>;
 /**

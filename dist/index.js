@@ -34,7 +34,7 @@
  * this file is bundled standalone into dist/index.js).               *
  * ------------------------------------------------------------------ */
 import { DEFAULT_MASK_HEADERS, cachedToken, forgetToken, loginWithCookie, maskHeaders, parseHeaders, readQuota, refreshWithToken, rememberToken, resolveAddress, } from "./account.js";
-export const PLUGIN_VERSION = "0.4.0";
+export const PLUGIN_VERSION = "0.4.1";
 /** Requested provider id. If Magpie already uses it, the host renames the
  * provider to `cloudbase-plugin`; both prefixes are accepted on input. */
 const PROVIDER_ID = "cloudbase";
@@ -1631,10 +1631,10 @@ async function bridgeFetch(input, init) {
                 body: payload,
                 signal: combineSignals(init?.signal, idle.signal),
             });
-            if (upstream.status === 401 && cfg.cookie && this.address) {
+            if (upstream.status === 401 && this.address && this.signInAgain) {
                 const fresh = await this.signInAgain?.();
                 if (fresh) {
-                    log("info", "console token was refused; signed in with the cookie again");
+                    log("info", "console token was refused; renewed the sign-in and retried");
                     token = fresh.access;
                     upstream = await fetch(directUrl(cfg), {
                         method: "POST",
@@ -2159,36 +2159,58 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
             // Renew a cookie account's token five minutes before it expires.
             refreshLead: 5 * 60 * 1000,
             /**
-             * Renewal of a cookie account. The refresh token works once, so the
-             * new pair is returned in full; the account's own fields come back
-             * too, because the host overwrites what is returned and does not
-             * merge it with what was stored. When the refresh token is spent
-             * (the console page used it) the cookie signs in again. Only a
-             * cookie that no longer works marks the account for re-login.
+             * Renewal of a cookie account.
+             *
+             * The refresh token is its own credential, separate from the console
+             * cookie: a cookie whose `skey` has died can still be renewed, and a
+             * spent refresh token can still be replaced by the cookie. So this
+             * tries the refresh token first and only falls back to the cookie
+             * when the gateway actually rejected that token.
+             *
+             * The account is marked for a new sign-in (signIn: "expired") only
+             * when both are refused. A network failure or a 5xx says nothing
+             * about either credential and is reported as a plain error, so the
+             * host keeps the account and tries again later.
              */
             async refresh(auth, provider) {
                 if (auth?.type !== "oauth")
                     return undefined;
                 const cookie = accountCookie(auth);
                 const address = resolveAddress(String(auth.baseUrl ?? auth.envId ?? ""));
-                if (!cookie || !address) {
-                    throw Object.assign(new Error("账号缺少 Cookie 或 API 地址，请重新登录 / The account has no cookie or API address; sign in again"), { signIn: "expired" });
+                if (!address) {
+                    throw Object.assign(new Error("账号缺少 API 地址，请重新登录 / The account has no API address; sign in again"), { signIn: "expired" });
                 }
-                let pair = await refreshWithToken(address, auth.refresh ?? "", undefined).catch(() => null);
-                if (pair) {
+                const outcome = await refreshWithToken(address, auth.refresh ?? "", undefined);
+                let pair;
+                if (outcome.pair) {
+                    pair = outcome.pair;
                     log("debug", `token renewed for ${address.envId}`);
                 }
+                else if (outcome.failure.kind === "transient") {
+                    // Nothing was said about the refresh token itself: keep the
+                    // account and let the host try again shortly.
+                    log("warn", `token renewal could not reach CloudBase (${outcome.failure.detail})`);
+                    throw new Error(`令牌续期暂时失败，稍后会重试 / Token renewal failed for now: ${outcome.failure.detail}`);
+                }
                 else {
+                    // The refresh token is spent (another program used it, or it
+                    // expired). The cookie is the way back — and the cookie is the
+                    // console session, so it may well be dead on its own.
+                    const spent = outcome.failure.detail;
+                    if (!cookie) {
+                        throw Object.assign(new Error(`刷新令牌已失效（${spent}），账号里也没有 Cookie / The refresh token no longer works (${spent}) and the account has no cookie`), { signIn: "expired" });
+                    }
                     try {
                         pair = await loginWithCookie(address, cookie);
                         log("info", `refresh token was spent; signed in to ${address.envId} with the cookie again`);
                     }
                     catch (error) {
                         const reason = error instanceof Error ? error.message : String(error);
-                        throw Object.assign(new Error(`Cookie 已失效，请重新登录 / The cookie no longer works: ${reason}`), { signIn: "expired" });
+                        throw Object.assign(new Error(`刷新令牌和 Cookie 都不能用了 / Neither the refresh token nor the cookie works: 刷新令牌 / refresh token → ${spent}; Cookie → ${reason}`), { signIn: "expired" });
                     }
                 }
-                rememberToken(address, cookie, pair);
+                if (cookie)
+                    rememberToken(address, cookie, pair);
                 return {
                     access: pair.access,
                     refresh: pair.refresh || (auth.refresh ?? ""),
@@ -2209,7 +2231,9 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
                 if (cfg.gatewayBaseUrl) {
                     log("debug", "gatewayBaseUrl override active (testing only)");
                 }
-                const address = cfg.cookie ? resolveAddress(String(auth?.baseUrl ?? cfg.aiBaseUrl)) ?? undefined : undefined;
+                // The address does not depend on the cookie: the refresh token can
+                // renew an account whose cookie has died.
+                const address = resolveAddress(String(auth?.baseUrl ?? cfg.aiBaseUrl)) ?? undefined;
                 if (address && cfg.cookie) {
                     // The host renews tokens before they expire; a token renewed
                     // inside a request (after a 401) is used here until then.
@@ -2226,28 +2250,40 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
                         ?? (options[FALLBACK_OPTION] ?? magpieOptions?.[FALLBACK_OPTION]) !== false,
                     imageDir: readMetadataString({ ...(magpieOptions ?? {}), ...options }, "imageDownloadDir") ?? DEFAULT_IMAGE_DIR,
                     address,
-                    signInAgain: address && cfg.cookie
+                    signInAgain: address
                         ? async () => {
-                            try {
-                                const pair = await loginWithCookie(address, cfg.cookie);
-                                rememberToken(address, cfg.cookie, pair);
-                                cfg.apiKey = pair.access;
-                                cfg.expires = pair.expires;
-                                const set = input.client?.auth?.set;
-                                if (typeof set === "function" && auth) {
-                                    // Replace the whole record: the host does not merge.
-                                    await set({
-                                        path: { id: PROVIDER_ID },
-                                        body: { ...auth, access: pair.access, refresh: pair.refresh || (auth.refresh ?? ""), expires: pair.expires },
-                                    }).catch((error) => log("warn", `could not save the renewed token: ${error instanceof Error ? error.message : String(error)}`));
+                            // The token was refused, not necessarily the sign-in: the
+                            // refresh token can mint a new one without the cookie (which
+                            // may itself be dead), so try that first.
+                            const outcome = await refreshWithToken(address, auth?.refresh ?? "").catch(() => null);
+                            let pair = outcome?.pair ?? null;
+                            if (!pair && cfg.cookie) {
+                                try {
+                                    pair = await loginWithCookie(address, cfg.cookie);
                                 }
-                                return pair;
+                                catch (error) {
+                                    log("warn", `cookie sign-in failed: ${error instanceof Error ? error.message : String(error)}`);
+                                    forgetToken(address, cfg.cookie);
+                                    return null;
+                                }
                             }
-                            catch (error) {
-                                log("warn", `cookie sign-in failed: ${error instanceof Error ? error.message : String(error)}`);
-                                forgetToken(address, cfg.cookie);
+                            if (!pair) {
+                                log("warn", "the token was refused and neither the refresh token nor the cookie could renew it");
                                 return null;
                             }
+                            if (cfg.cookie)
+                                rememberToken(address, cfg.cookie, pair);
+                            cfg.apiKey = pair.access;
+                            cfg.expires = pair.expires;
+                            const set = input.client?.auth?.set;
+                            if (typeof set === "function" && auth) {
+                                // Replace the whole record: the host does not merge.
+                                await set({
+                                    path: { id: PROVIDER_ID },
+                                    body: { ...auth, access: pair.access, refresh: pair.refresh || (auth.refresh ?? ""), expires: pair.expires },
+                                }).catch((error) => log("warn", `could not save the renewed token: ${error instanceof Error ? error.message : String(error)}`));
+                            }
+                            return pair;
                         }
                         : undefined,
                 };
@@ -2288,7 +2324,13 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
                 }
                 catch (error) {
                     const reason = error instanceof Error ? error.message : String(error);
-                    return { plan: "CloudBase", error: reason };
+                    // The quota comes from the console CAPI, which only takes a live
+                    // console cookie. A dead cookie does not stop calls — the token
+                    // and its refresh token are separate credentials.
+                    const hint = /VERIFY_USER_FAILED|NEED_UIN_AND_SKEY/i.test(reason)
+                        ? "（Cookie 已失效，额度查不到；调用仍可用，直到令牌和刷新令牌都过期）/ (the console cookie no longer works, so the quota cannot be read; calls keep working until the token and its refresh token both expire)"
+                        : "";
+                    return { plan: "CloudBase", error: `${reason}${hint}` };
                 }
             },
         },

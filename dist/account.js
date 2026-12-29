@@ -207,14 +207,27 @@ export async function loginWithCookie(address, cookie, signal) {
     }
     return pair;
 }
-/** Trades the single-use refresh token for a new pair; null when it is spent. */
+/** Trades the refresh token for a new pair, saying why it could not. */
 export async function refreshWithToken(address, refreshToken, signal) {
     if (!refreshToken)
-        return null;
-    const { status, text: raw } = await postJson(`${address.gateway}/auth/v1/token`, { grant_type: "refresh_token", refresh_token: refreshToken }, {}, signal);
+        return { failure: { kind: "spent", detail: "没有保存 refresh token" } };
+    let status;
+    let raw;
+    try {
+        ({ status, text: raw } = await postJson(`${address.gateway}/auth/v1/token`, { grant_type: "refresh_token", refresh_token: refreshToken }, {}, signal));
+    }
+    catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        return { failure: { kind: "transient", detail: `请求没发出去：${reason}` } };
+    }
+    if (status >= 500)
+        return { failure: { kind: "transient", detail: `HTTP ${status}：${short(raw, 120)}` } };
     if (status >= 300)
-        return null;
-    return toPair(parseJson(raw));
+        return { failure: { kind: "spent", detail: `HTTP ${status}：${short(raw, 160)}` } };
+    const pair = toPair(parseJson(raw));
+    if (!pair)
+        return { failure: { kind: "transient", detail: `HTTP 200 但正文里没有 access_token：${short(raw, 120)}` } };
+    return { pair };
 }
 /* ------------------------------------------------------------------ *
  * Quota                                                              *

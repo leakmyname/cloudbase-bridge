@@ -56,7 +56,11 @@
 
 **账号里存了什么。** Cookie、API 地址、备注、请求头，以及换到的令牌。访问令牌 2 小时过期，refresh token 只能用一次。
 
-**令牌怎么续。** 访问令牌到期前 5 分钟，插件自动续期：先用 refresh token 换；refresh token 已经被用掉（控制台页面也在用同一个）就改用 Cookie 重新登录。新的令牌会写回 `~/.config/magpie/plugin-auth.json`。如果请求在到期前就收到 `401`，插件会用 Cookie 重新登录并把这次请求重发一次。只有 Cookie 本身失效，账号才会被标记成需要重新登录。
+**令牌怎么续。** 访问令牌到期前 5 分钟，插件自动续期：先用 refresh token 换；网关拒绝了这个 refresh token（控制台页面也在用同一个、把它轮转掉了）才改用 Cookie 重新登录。新的令牌会写回 `~/.config/magpie/plugin-auth.json`。如果请求在到期前就收到 `401`，插件会先续期再把这次请求重发一次。
+
+**Cookie 和 refresh token 是两套独立的凭证。** 网关只在签发票据（GetUserTicket）时检查 Cookie 里的 `skey`，refresh token 完全不参与这次检查。所以 Cookie 被控制台判失效（`VERIFY_USER_FAILED: check skey failed`）并不会让账号瘫掉：只要 refresh token 还能换出令牌，调用照常，插件也能继续续期。只有**两样都被拒绝**时账号才会被标记成需要重新登录，而且报错里会写明是哪一样失败。续期时如果遇到网络问题或 5xx，那说明不了任何凭证的问题，会按临时故障报，账号保持登录。
+
+由此有两点要注意。一是 `magpie quota cloudbase` 显示的额度必须靠 Cookie 查（控制台自己的接口只认 cookie，不认令牌），所以 Cookie 死了余额就查不到，但调用照样能用。二是 refresh token 每次续期都会轮转，轮转一次旧的那个就作废：别的程序同时给同一个账号续期，会让你存的 refresh token 失效，这时要靠 Cookie 兜底。要是 Cookie 死了、refresh token 又被别人轮转掉了，账号就两条路都没有——这才是真正需要重新登录的情况。
 
 **多账号怎么轮。** 账号之间互相独立：某个账号答不上来的请求（限流 `429`、服务端 `5xx`），Magpie 会自己换下一个账号重试。想让某个请求只走指定的账号，带上 `X-Magpie-Account: cloudbase/<账号 id>`，账号 id 从 `GET /v1/magpie/accounts` 里查。
 

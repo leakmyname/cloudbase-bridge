@@ -29,7 +29,7 @@
  * - `dist/` must be committed so the GitHub-topic discovery path can load
  *   the plugin straight from the repository.
  */
-export declare const PLUGIN_VERSION: "0.4.0";
+export declare const PLUGIN_VERSION: "0.4.1";
 /**
  * Model catalog (text chat models).
  *
@@ -368,12 +368,18 @@ export declare const CloudbaseBridge: (input?: PluginInput, options?: PluginOpti
         })[];
         refreshLead: number;
         /**
-         * Renewal of a cookie account. The refresh token works once, so the
-         * new pair is returned in full; the account's own fields come back
-         * too, because the host overwrites what is returned and does not
-         * merge it with what was stored. When the refresh token is spent
-         * (the console page used it) the cookie signs in again. Only a
-         * cookie that no longer works marks the account for re-login.
+         * Renewal of a cookie account.
+         *
+         * The refresh token is its own credential, separate from the console
+         * cookie: a cookie whose `skey` has died can still be renewed, and a
+         * spent refresh token can still be replaced by the cookie. So this
+         * tries the refresh token first and only falls back to the cookie
+         * when the gateway actually rejected that token.
+         *
+         * The account is marked for a new sign-in (signIn: "expired") only
+         * when both are refused. A network failure or a 5xx says nothing
+         * about either credential and is reported as a plain error, so the
+         * host keeps the account and tries again later.
          */
         refresh(auth: AuthData, provider?: {
             id?: string;
@@ -386,7 +392,7 @@ export declare const CloudbaseBridge: (input?: PluginInput, options?: PluginOpti
             remark: string | undefined;
             envId: string;
             baseUrl: string;
-            cookie: string;
+            cookie: string | undefined;
             headers: Record<string, string>;
         } | undefined>;
         loader(getAuth: () => Promise<AuthData | undefined>): Promise<{
@@ -436,7 +442,7 @@ export declare const CloudbaseBridge: (input?: PluginInput, options?: PluginOpti
     };
 }>;
 export declare const _internal: {
-    PLUGIN_VERSION: "0.4.0";
+    PLUGIN_VERSION: "0.4.1";
     PROVIDER_ID: string;
     DEFAULT_FUNCTION_NAME: string;
     DEFAULT_TIMEOUT_MS: number;
