@@ -29,7 +29,7 @@
  * - `dist/` must be committed so the GitHub-topic discovery path can load
  *   the plugin straight from the repository.
  */
-export declare const PLUGIN_VERSION: "0.4.1";
+export declare const PLUGIN_VERSION: "0.4.2";
 /**
  * Model catalog (text chat models).
  *
@@ -76,6 +76,15 @@ interface AuthData {
     access?: string;
     refresh?: string;
     expires?: number;
+    /** Optional server API Key the user pasted; it cannot read the quota. */
+    serverApiKey?: string;
+    /** Last growth-plan reading, kept so a dead cookie still shows something. */
+    usageCache?: {
+        left: number;
+        total: number;
+        until?: string;
+        at: number;
+    };
     metadata?: Record<string, unknown>;
 }
 interface AccountConfig {
@@ -318,6 +327,7 @@ export declare const CloudbaseBridge: (input?: PluginInput, options?: PluginOpti
              */
             authorize(inputs: Record<string, unknown>, ctx?: {
                 signal?: AbortSignal;
+                account?: AuthData;
             }): Promise<{
                 type: string;
                 error: string;
@@ -329,6 +339,9 @@ export declare const CloudbaseBridge: (input?: PluginInput, options?: PluginOpti
                 instructions: string;
                 callback(): Promise<{
                     type: string;
+                    error: string;
+                } | {
+                    serverApiKey?: string | undefined;
                     refresh: string;
                     access: string;
                     expires: number;
@@ -338,19 +351,14 @@ export declare const CloudbaseBridge: (input?: PluginInput, options?: PluginOpti
                     baseUrl: string;
                     cookie: string;
                     headers: Record<string, string>;
-                    error?: undefined;
-                } | {
+                    usageCache?: {
+                        left: number;
+                        total: number;
+                        until?: string;
+                        at: number;
+                    } | undefined;
                     type: string;
-                    error: string;
-                    refresh?: undefined;
-                    access?: undefined;
-                    expires?: undefined;
-                    accountId?: undefined;
-                    remark?: undefined;
-                    envId?: undefined;
-                    baseUrl?: undefined;
-                    cookie?: undefined;
-                    headers?: undefined;
+                    error?: undefined;
                 }>;
                 type?: undefined;
                 error?: undefined;
@@ -387,6 +395,13 @@ export declare const CloudbaseBridge: (input?: PluginInput, options?: PluginOpti
             id?: string;
             models?: Record<string, Json>;
         }): Promise<{
+            serverApiKey?: string | undefined;
+            usageCache?: {
+                left: number;
+                total: number;
+                until?: string;
+                at: number;
+            } | undefined;
             access: string;
             refresh: string;
             expires: number;
@@ -411,9 +426,6 @@ export declare const CloudbaseBridge: (input?: PluginInput, options?: PluginOpti
         }>;
         /** Growth-plan token package left for the account's environment. */
         usage(getAuth: () => Promise<AuthData | undefined>): Promise<{
-            plan: string;
-            error: string;
-        } | {
             balance: string;
             windows: {
                 name: string;
@@ -425,8 +437,10 @@ export declare const CloudbaseBridge: (input?: PluginInput, options?: PluginOpti
             }[];
             until?: string | undefined;
             plan: string;
-            user: string;
-            error?: undefined;
+            user: string | undefined;
+        } | {
+            plan: string;
+            error: string;
         }>;
     };
     provider: {
@@ -444,7 +458,7 @@ export declare const CloudbaseBridge: (input?: PluginInput, options?: PluginOpti
     };
 }>;
 export declare const _internal: {
-    PLUGIN_VERSION: "0.4.1";
+    PLUGIN_VERSION: "0.4.2";
     PROVIDER_ID: string;
     DEFAULT_FUNCTION_NAME: string;
     DEFAULT_TIMEOUT_MS: number;

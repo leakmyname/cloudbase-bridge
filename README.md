@@ -52,11 +52,13 @@ Based on console prices on 2026-12-24, without cache discounts; `hy4` is at its 
 
 One login is one account. Each account keeps a remark (its name in Magpie's list), an API address and a cookie; Magpie runs every account separately, so adding an account is just logging in again.
 
-**Where the address comes from.** Type the environment id (`dick-d3gm6688u948d6601`) and the plugin builds `https://dick-d3gm6688u948d6601.api.tcloudbasegateway.com/v1/ai/cloudbase`. A full address works too, including one behind your own reverse proxy as long as its host is `<envId>.api.tcloudbasegateway.com`.
+**Where the address comes from.** Type the environment id (`dick-d3gm6688u948d6601`) and the plugin builds `https://dick-d3gm6688u948d6601.api.tcloudbasegateway.com/v1/ai/cloudbase`. A full address works too, including one behind your own reverse proxy as long as its host is `<envId>.api.tcloudbasegateway.com`. **Or leave it empty**: the plugin asks the console which environments the cookie can see, and uses the one with the growth plan; when there are several it asks you to name one.
 
 **Where the cookie comes from.** Log in to <https://tcb.cloud.tencent.com>, open the browser's developer tools → any request → Request Headers → `Cookie`, and copy the whole line. It must contain `uin`, `skey` and `ownerUin`; a cookie missing `skey` answers `VERIFY_USER_FAILED`.
 
-**What the account stores.** The cookie, the address, your remark, the request headers, and the returned tokens. The access token lives two hours; the refresh token works once.
+**What the account stores.** The cookie, the address, your remark, the request headers, and the returned tokens. The access token lives two hours; the refresh token works once. A server API Key is optional and only kept as a note: CloudBase has no API that reads the quota with it.
+
+**Signing in again needs only the cookie.** When you press "Sign in again" on an account, Magpie hands the plugin the saved record, so the remark, the API address, the request headers and the last quota reading stay as they were; you paste the new cookie and leave the rest empty.
 
 **Renewal.** Five minutes before the access token expires the plugin renews it: first with the refresh token, and when the gateway rejects that token (the console page rotates the same one) it signs in with the cookie. The new pair is written back to `~/.config/magpie/plugin-auth.json`. If a request is answered `401` before the expiry the plugin renews the token and retries that request once.
 
@@ -66,7 +68,7 @@ Two things follow from that. First, the quota shown by `magpie quota cloudbase` 
 
 **Two accounts, one request each.** Accounts are independent: a request one account cannot serve (a `429` from the rate limiter, a `5xx`) is moved to the next account by Magpie's own failover, and the reply you get names the model you asked for. Point one request at a fixed account with `X-Magpie-Account: cloudbase/<account id>` (the ids come from `GET /v1/magpie/accounts`).
 
-**Quota.** `magpie quota cloudbase` shows the growth-plan Token package left per account, read from the console with the cookie.
+**Quota.** `magpie quota cloudbase` shows the growth-plan Token package left per account, read from the console with the cookie. That balance has no HTTP API behind it: the gateway has no usage endpoint, the console's own API only takes the `uin`+`skey` cookie, and the Tencent Cloud API actions (`DescribeCreditsUsage`, `DescribeBillingInfo`) need a SecretId/SecretKey signature — the environment API Key is neither of those. So the plugin keeps the last reading on the account and shows it (with its age) when the cookie is dead; calls keep working, only the number is as old as the last successful read.
 
 ### Request headers (disguise)
 
@@ -154,7 +156,7 @@ magpie plugin add leakmyname/cloudbase-bridge   # or: the npm package opencode-c
 magpie plugin login cloudbase                   # then choose "CloudBase console cookie"
 ```
 
-Login asks for the remark, the API address (environment id or full URL), the cookie and, optionally, custom request headers. Models then appear as `cloudbase/hy4-flash`, `cloudbase/hy4`, and so on (if the `cloudbase` id is already taken, Magpie renames the provider to `cloudbase-plugin` — both prefixes work). CloudBase has no model-list API, so the plugin shows its built-in list; a model the environment has not enabled answers with 403/404.
+Login asks for the remark, the API address (environment id or full URL; leave it empty to detect it with the cookie), the cookie, an optional server API Key and, optionally, custom request headers. When signing in again, only the cookie is needed; the other fields keep their saved values. Models then appear as `cloudbase/hy4-flash`, `cloudbase/hy4`, and so on (if the `cloudbase` id is already taken, Magpie renames the provider to `cloudbase-plugin` — both prefixes work). CloudBase has no model-list API, so the plugin shows its built-in list; a model the environment has not enabled answers with 403/404.
 
 The second method is still the old **CloudBase API Key (server-side)** sign-in, for a paid plan with 套餐抵扣 turned on.
 

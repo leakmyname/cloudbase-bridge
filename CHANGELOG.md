@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses
 [SemVer](https://semver.org/).
 
+## [0.4.2] - 2026-12-30
+
+- **Signing in again now needs only the cookie.** Magpie hands the plugin the saved account when you press "Sign in again", so the remark, the API address, the request headers and the last quota reading are kept; leave those fields empty and paste the new cookie. `magpie plugin login cloudbase` also fills the remark and the address automatically for a new account when they are left empty.
+- **The address is found from the cookie.** When the API address is empty the plugin lists the environments with `tcb/DescribeEnvs` and uses the one the console marks with the growth plan (`ai_la_inspire_plan=enable`); several environments make it ask for one instead of guessing. The remark falls back to the environment alias.
+- **An optional server API Key can be saved on a cookie account.** It is only a note: there is no API that reads the growth-plan balance with it (the gateway has no usage route, the console API only takes the `uin`+`skey` cookie, and the Tencent Cloud billing actions need a SecretId/SecretKey signature). The quota still comes from the cookie, and says so when a key is set but the balance cannot be read.
+- **The last quota reading is kept on the account** and shown, with its age, when the console cookie has died; calls keep working, only the number is old.
+
 ## [0.4.1] - 2026-12-30
 
 - **The console cookie and the refresh token are separate credentials, and the plugin now treats them that way.** A cookie whose `skey` the console rejects no longer removes the account: renewal keeps working through the refresh token, and a `401` during a request is retried after renewing with the refresh token (not only with the cookie). This fixes "Cookie 已失效，请重新登录" appearing while calls still worked.

@@ -259,6 +259,51 @@ export async function readQuota(envId, cookie, signal) {
     }
     return null;
 }
+/**
+ * Environments the console cookie can see. The console marks the growth
+ * plan on an environment in `Meta` (`ai_la_inspire_plan=enable`), which is
+ * how a cookie-only sign-in finds the right address without asking for it.
+ */
+export async function listEnvs(cookie, signal) {
+    const result = await capi("DescribeEnvs", {}, cookie, "tcb", signal);
+    const list = Array.isArray(result.EnvList) ? result.EnvList : [];
+    const out = [];
+    for (const item of list) {
+        if (!isPlainObject(item))
+            continue;
+        const envId = text(item.EnvId);
+        if (!envId)
+            continue;
+        const meta = Array.isArray(item.Meta) ? item.Meta : [];
+        const growthPlan = meta.some((m) => isPlainObject(m)
+            && text(m.Key) === "ai_la_inspire_plan"
+            && text(m.Value) === "enable");
+        const alias = text(item.Alias);
+        out.push({ envId, ...(alias ? { alias } : {}), growthPlan });
+    }
+    return out;
+}
+/**
+ * Environment id carried by a CloudBase server API Key. The key is a JWT
+ * whose `aud`/`project_id` name the environment; reading it does not prove
+ * the key is valid, but it saves typing the address when the key is at hand.
+ */
+export function envIdFromApiKey(apiKey) {
+    const raw = text(apiKey);
+    const part = raw.split(".")[1];
+    if (!part)
+        return undefined;
+    try {
+        const payload = JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+        if (!isPlainObject(payload))
+            return undefined;
+        const env = text(payload.aud) || text(payload.project_id);
+        return /^[A-Za-z0-9][A-Za-z0-9_-]{2,63}$/.test(env) ? env : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
 /* ------------------------------------------------------------------ *
  * Model list the environment has switched on                         *
  * ------------------------------------------------------------------ */

@@ -49,6 +49,18 @@ function fakeCloud(overrides = {}) {
           },
         });
       }
+      if (/DescribeEnvs/.test(u)) {
+        return json({
+          code: "NORMAL",
+          result: {
+            EnvList: [{
+              EnvId: ENV,
+              Alias: "dick",
+              Meta: [{ Key: "ai_la_inspire_plan", Value: "enable" }],
+            }],
+          },
+        });
+      }
       if (/DescribeAIModels/.test(u)) return json({ code: "NORMAL", result: { AIModels: [] } });
       return json({ code: "NORMAL", result: {} });
     }
@@ -409,5 +421,94 @@ test("fetch: a refused console token says to copy a new cookie, not an API key",
     assert.match(message, /fresh cookie/);
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+test("usage: a reading is kept so a dead cookie still shows a balance", async () => {
+  const cloud = fakeCloud({ quota: { left: 400, total: 1000 } });
+  try {
+    const saved = [];
+    const client = { app: { log: async () => {} }, auth: { set: async (opts) => { saved.push(opts); return { data: true }; } } };
+    const hooks = await CloudbaseBridge({ client }, {});
+    const first = await hooks.auth.usage(async () => account());
+    assert.equal(first.balance, "400 Token");
+    assert.equal(saved.length, 1, "the reading is saved on the account");
+    const stored = saved[0].body;
+    assert.equal(stored.usageCache.left, 400);
+    assert.equal(stored.usageCache.total, 1000);
+    assert.equal(stored.cookie, COOKIE, "the rest of the account is sent back unchanged");
+
+    // The console now rejects the cookie (skey rotated), while the account
+    // record still holds the reading saved above:
+    const original = globalThis.fetch;
+    globalThis.fetch = async () => json({ code: "VERIFY_USER_FAILED", msg: "check skey failed" });
+    const cached = { ...stored, usageCache: { ...stored.usageCache, at: Date.now() - 90 * 60_000 } };
+    const second = await hooks.auth.usage(async () => cached);
+    globalThis.fetch = original;
+    assert.equal(second.balance, "400 Token", "the last reading is shown");
+    assert.match(second.plan, /cached/);
+    assert.match(second.windows[0].display, /90 分钟前|1 小时前/);
+  } finally {
+    cloud.restore();
+  }
+});
+
+test("login: a cookie alone finds the growth-plan environment and its alias", async () => {
+  const cloud = fakeCloud();
+  try {
+    const hooks = await CloudbaseBridge({ client: { app: { log: async () => {} } } }, {});
+    const started = await hooks.auth.methods[0].authorize({ remark: "", apiUrl: "", cookie: COOKIE, headers: "", serverApiKey: "" });
+    assert.match(started.instructions, /查找|Looking up/);
+    const result = await started.callback();
+    assert.equal(result.type, "success");
+    assert.equal(result.envId, ENV, "the environment comes from DescribeEnvs");
+    assert.equal(result.baseUrl, BASE);
+    assert.equal(result.accountId, "dick", "the remark falls back to the environment alias");
+    assert.equal(result.serverApiKey, undefined, "an empty API key is not saved");
+    const urls = cloud.state.calls.map((c) => c.url);
+    assert.ok(urls.some((u) => /DescribeEnvs/.test(u)));
+  } finally {
+    cloud.restore();
+  }
+});
+
+test("login: signing in again keeps the saved remark, address and headers", async () => {
+  const cloud = fakeCloud();
+  try {
+    const hooks = await CloudbaseBridge({ client: { app: { log: async () => {} } } }, {});
+    const saved = account({ headers: { "X-SDK-Version": "@cloudbase/js-sdk/3.11.4" }, usageCache: { left: 7, total: 10, at: Date.now() } });
+    const started = await hooks.auth.methods[0].authorize({ cookie: "uin=o100055377729; skey=new; ownerUin=O100055377729G" }, { account: saved });
+    assert.match(started.instructions, new RegExp(ENV));
+    const result = await started.callback();
+    assert.equal(result.type, "success");
+    assert.equal(result.accountId, "小号 A", "the old remark is kept");
+    assert.equal(result.envId, ENV, "the old address is kept");
+    assert.equal(result.baseUrl, BASE);
+    assert.equal(result.headers["X-SDK-Version"], "@cloudbase/js-sdk/3.11.4", "the old request headers are kept");
+    assert.equal(result.usageCache.left, 7, "the last quota reading survives a re-login");
+    assert.match(result.cookie, /skey=new/);
+    assert.equal(cloud.state.calls.some((c) => /DescribeEnvs/.test(c.url)), false, "no environment lookup when the address is saved");
+  } finally {
+    cloud.restore();
+  }
+});
+
+test("usage: a server API Key is kept but the balance still comes from the cookie", async () => {
+  const cloud = fakeCloud({ quota: { left: 55, total: 100 } });
+  try {
+    const hooks = await CloudbaseBridge({ client: { app: { log: async () => {} } } }, {});
+    const reading = await hooks.auth.usage(async () => account({ serverApiKey: "key-1" }));
+    assert.equal(reading.balance, "55 Token");
+
+    const original = globalThis.fetch;
+    globalThis.fetch = async () => json({ code: "VERIFY_USER_FAILED", msg: "check skey failed" });
+    const dead = await hooks.auth.usage(async () => ({
+      type: "oauth", accountId: "x", envId: ENV, baseUrl: BASE, cookie: COOKIE, serverApiKey: "key-1",
+    }));
+    globalThis.fetch = original;
+    assert.match(dead.error, /API Key/);
+    assert.match(dead.error, /没有.*接口|no such API|no quota API/, "it says plainly that no API reads the quota with a key");
+  } finally {
+    cloud.restore();
   }
 });

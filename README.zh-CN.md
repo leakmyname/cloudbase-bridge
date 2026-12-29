@@ -50,11 +50,13 @@
 
 一次登录就是一个账号，每个账号保存备注（在 Magpie 账号列表里显示的名字）、API 地址、Cookie 和请求头。Magpie 把每个账号分开跑，加账号就是再登录一次。
 
-**API 地址怎么填。** 直接填环境 ID（如 `dick-d3gm6688u948d6601`），插件会拼出 `https://dick-d3gm6688u948d6601.api.tcloudbasegateway.com/v1/ai/cloudbase`。填完整地址也行；想用自己的反代，地址的域名得是 `<环境ID>.api.tcloudbasegateway.com`。
+**API 地址怎么填。** 直接填环境 ID（如 `dick-d3gm6688u948d6601`），插件会拼出 `https://dick-d3gm6688u948d6601.api.tcloudbasegateway.com/v1/ai/cloudbase`。填完整地址也行；想用自己的反代，地址的域名得是 `<环境ID>.api.tcloudbasegateway.com`。**也可以留空**：插件用 Cookie 问控制台「你这个账号有哪些环境」，只有一个带成长计划的环境就直接用它；能看到好几个环境时会让你自己填一个。
 
 **Cookie 怎么拿。** 浏览器登录 <https://tcb.cloud.tencent.com>，按 F12 → 任意一个请求 → 请求头里的 `Cookie`，整条复制。里面必须有 `uin`、`skey`、`ownerUin`；缺 `skey` 会报 `VERIFY_USER_FAILED`。
 
-**账号里存了什么。** Cookie、API 地址、备注、请求头，以及换到的令牌。访问令牌 2 小时过期，refresh token 只能用一次。
+**账号里存了什么。** Cookie、API 地址、备注、请求头，以及换到的令牌。访问令牌 2 小时过期，refresh token 只能用一次。服务端 API Key 可以选填：它**不能**用来查额度（CloudBase 没有这种接口），填了只是存在账号里当记录。
+
+**重登只要贴 Cookie。** Magpie 里点这个账号的「重新登录」时，插件拿到的旧账号记录还在，所以备注、API 地址、请求头、上次读到的额度都会自动沿用，你只要贴一条新的 Cookie。
 
 **令牌怎么续。** 访问令牌到期前 5 分钟，插件自动续期：先用 refresh token 换；网关拒绝了这个 refresh token（控制台页面也在用同一个、把它轮转掉了）才改用 Cookie 重新登录。新的令牌会写回 `~/.config/magpie/plugin-auth.json`。如果请求在到期前就收到 `401`，插件会先续期再把这次请求重发一次。
 
@@ -64,7 +66,7 @@
 
 **多账号怎么轮。** 账号之间互相独立：某个账号答不上来的请求（限流 `429`、服务端 `5xx`），Magpie 会自己换下一个账号重试。想让某个请求只走指定的账号，带上 `X-Magpie-Account: cloudbase/<账号 id>`，账号 id 从 `GET /v1/magpie/accounts` 里查。
 
-**额度。** `magpie quota cloudbase` 会用 Cookie 查每个账号成长计划 Token 资源包的余额。
+**额度。** `magpie quota cloudbase` 会用 Cookie 查每个账号成长计划 Token 资源包的余额。这个余额没有可供 API Key 调用的接口：网关没有用量接口，控制台自己的接口只认 `uin`+`skey` cookie，腾讯云 API 的 `DescribeCreditsUsage` / `DescribeBillingInfo` 要 SecretId/SecretKey 签名，环境 API Key 两者都不是。所以插件会把上一次读到的余额记在账号里，Cookie 失效时显示这个数并注明是多久之前读的——调用照常，只有这个数字是旧的。
 
 ### 请求头伪装
 
@@ -152,7 +154,7 @@ magpie plugin add leakmyname/cloudbase-bridge   # 也可：npm 包 opencode-clou
 magpie plugin login cloudbase                   # 选「云开发控制台 Cookie」
 ```
 
-登录时会依次问：备注、API 地址（环境 ID 或完整地址）、Cookie，以及可选的自定义请求头。之后模型就会出现在供应商列表里，名字是 `cloudbase/hy4-flash`、`cloudbase/hy4` 这样（如果 `cloudbase` 这个 id 被占了，Magpie 会自动改叫 `cloudbase-plugin`，两种前缀都能用）。CloudBase 没有查询模型列表的接口，所以插件显示的是内置列表；环境里没开的模型，调用时会返回 403/404。
+登录时会依次问：备注、API 地址（环境 ID 或完整地址，留空则用 Cookie 自动找）、Cookie、可选的服务端 API Key，以及可选的自定义请求头。重新登录时除了 Cookie 都可以留空，沿用原来的值。之后模型就会出现在供应商列表里，名字是 `cloudbase/hy4-flash`、`cloudbase/hy4` 这样（如果 `cloudbase` 这个 id 被占了，Magpie 会自动改叫 `cloudbase-plugin`，两种前缀都能用）。CloudBase 没有查询模型列表的接口，所以插件显示的是内置列表；环境里没开的模型，调用时会返回 403/404。
 
 第二种登录方式还是老的「CloudBase API Key（服务端）」，适合已开套餐抵扣的付费套餐。
 

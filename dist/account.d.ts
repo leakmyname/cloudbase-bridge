@@ -35,6 +35,13 @@ export interface QuotaReading {
     /** Package expiry as reported by the console, `YYYY-MM-DD HH:mm:ss`. */
     until?: string;
 }
+/** One environment the console lists for the account. */
+export interface EnvSummary {
+    envId: string;
+    alias?: string;
+    /** The console says the growth plan is on for this environment. */
+    growthPlan: boolean;
+}
 /** What a signed-in account keeps; the host stores it verbatim. */
 export interface AccountRecord {
     type?: string;
@@ -47,6 +54,8 @@ export interface AccountRecord {
     access?: string;
     refresh?: string;
     expires?: number;
+    /** Optional server API Key kept beside the cookie; it cannot read the quota. */
+    serverApiKey?: string;
     key?: string;
     metadata?: Record<string, unknown>;
 }
@@ -92,6 +101,18 @@ export type RefreshOutcome = {
 export declare function refreshWithToken(address: ResolvedAddress, refreshToken: string, signal?: AbortSignal): Promise<RefreshOutcome>;
 /** Growth-plan token package left for the environment; null when there is none. */
 export declare function readQuota(envId: string, cookie: string, signal?: AbortSignal): Promise<QuotaReading | null>;
+/**
+ * Environments the console cookie can see. The console marks the growth
+ * plan on an environment in `Meta` (`ai_la_inspire_plan=enable`), which is
+ * how a cookie-only sign-in finds the right address without asking for it.
+ */
+export declare function listEnvs(cookie: string, signal?: AbortSignal): Promise<EnvSummary[]>;
+/**
+ * Environment id carried by a CloudBase server API Key. The key is a JWT
+ * whose `aud`/`project_id` name the environment; reading it does not prove
+ * the key is valid, but it saves typing the address when the key is at hand.
+ */
+export declare function envIdFromApiKey(apiKey: string): string | undefined;
 /**
  * Model ids the environment lists in the console. The growth-plan text
  * models are not in this list (the `hunyuan-exp` group comes back empty

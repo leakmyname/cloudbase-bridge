@@ -127,7 +127,7 @@ ok("auth hook shape: provider id, cookie and API key methods, prompts", () => {
   assert.equal(hooks.auth.provider, "cloudbase");
   const [cookie, apiKey] = hooks.auth.methods;
   assert.equal(cookie.type, "oauth");
-  assert.deepEqual(cookie.prompts.map((p) => p.key), ["remark", "apiUrl", "cookie", "headers"]);
+  assert.deepEqual(cookie.prompts.map((p) => p.key), ["remark", "apiUrl", "cookie", "serverApiKey", "headers"]);
   assert.equal(typeof cookie.authorize, "function");
   assert.equal(typeof hooks.auth.refresh, "function");
   assert.equal(typeof hooks.auth.usage, "function");

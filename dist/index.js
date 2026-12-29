@@ -33,8 +33,8 @@
  * Version & constants (single source of truth; no imports allowed —  *
  * this file is bundled standalone into dist/index.js).               *
  * ------------------------------------------------------------------ */
-import { DEFAULT_MASK_HEADERS, cachedToken, forgetToken, loginWithCookie, maskHeaders, parseHeaders, readQuota, refreshWithToken, rememberToken, resolveAddress, } from "./account.js";
-export const PLUGIN_VERSION = "0.4.1";
+import { DEFAULT_MASK_HEADERS, cachedToken, envIdFromApiKey, forgetToken, loginWithCookie, listEnvs, maskHeaders, parseHeaders, readQuota, refreshWithToken, rememberToken, resolveAddress, } from "./account.js";
+export const PLUGIN_VERSION = "0.4.2";
 /** Requested provider id. If Magpie already uses it, the host renames the
  * provider to `cloudbase-plugin`; both prefixes are accepted on input. */
 const PROVIDER_ID = "cloudbase";
@@ -2035,17 +2035,18 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
                         {
                             type: "text",
                             key: "remark",
-                            message: "备注 / Remark (账号名，显示在 Magpie 的账号列表里)",
+                            message: "备注 / Remark (账号名，显示在 Magpie 的账号列表里；重登时留空沿用原备注)",
                             placeholder: "例如：小号 A",
-                            validate: (value) => (typeof value === "string" && value.trim() ? undefined : "备注不能为空 / A remark is required"),
                         },
                         {
                             type: "text",
                             key: "apiUrl",
-                            message: "API 地址 / API address (环境 ID，或完整的 …/v1/ai/cloudbase 地址)",
-                            placeholder: "your-env-id",
+                            message: "API 地址 / API address (环境 ID 或完整地址；留空自动从 Cookie 找，重登时沿用原地址)",
+                            placeholder: "your-env-id（留空自动找 / leave empty to detect）",
                             validate: (value) => {
                                 const v = typeof value === "string" ? value.trim() : "";
+                                if (!v)
+                                    return undefined;
                                 if (!resolveAddress(v))
                                     return "填环境 ID，或 https://<环境ID>.api.tcloudbasegateway.com/v1/ai/cloudbase";
                                 return undefined;
@@ -2059,8 +2060,14 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
                         },
                         {
                             type: "text",
+                            key: "serverApiKey",
+                            message: "服务端 API Key（可选，留空跳过；CloudBase 没有用它查额度的接口，填了只保存）",
+                            placeholder: "eyJhbGciOiJSUzI1NiIs…（可留空）",
+                        },
+                        {
+                            type: "text",
                             key: "headers",
-                            message: "请求头伪装（JSON，可留空用默认）/ Request headers (JSON, leave empty for the default)",
+                            message: "请求头伪装（JSON，可留空用默认；重登留空沿用原请求头）/ Request headers (JSON, empty = default or the saved ones)",
                             placeholder: JSON.stringify(DEFAULT_MASK_HEADERS),
                             validate: (value) => {
                                 const v = typeof value === "string" ? value.trim() : "";
@@ -2082,38 +2089,91 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
                      * instead of later as a 401 in the middle of a chat.
                      */
                     async authorize(inputs, ctx) {
-                        const remark = readMetadataString(inputs, "remark") ?? "";
-                        const address = resolveAddress(readMetadataString(inputs, "apiUrl") ?? "");
+                        // Signing in again: magpie hands the saved record, so only the
+                        // cookie has to be typed. Empty fields keep what was there.
+                        const saved = isPlainObject(ctx?.account) ? ctx.account : undefined;
+                        const remarkInput = readMetadataString(inputs, "remark") ?? "";
+                        const apiInput = readMetadataString(inputs, "apiUrl") ?? "";
                         const cookie = readMetadataString(inputs, "cookie") ?? "";
-                        if (!address)
+                        const headerInput = readMetadataString(inputs, "headers") ?? "";
+                        const serverApiKey = readMetadataString(inputs, "serverApiKey")
+                            || readMetadataString(saved, "serverApiKey")
+                            || "";
+                        const savedAddress = saved
+                            ? resolveAddress(String(saved.baseUrl ?? saved.envId ?? ""))
+                            : null;
+                        let address = apiInput ? resolveAddress(apiInput) : null;
+                        if (apiInput && !address)
                             return { type: "failed", error: "API 地址不对：填环境 ID，或 https://<环境ID>.api.tcloudbasegateway.com/v1/ai/cloudbase" };
+                        address ??= savedAddress;
+                        if (!address && serverApiKey) {
+                            const fromKey = envIdFromApiKey(serverApiKey);
+                            if (fromKey)
+                                address = resolveAddress(fromKey);
+                        }
                         if (!cookie)
                             return { type: "failed", error: "没有填 Cookie / No cookie given" };
-                        const headers = parseHeaders(inputs.headers);
+                        const headers = headerInput
+                            ? parseHeaders(headerInput)
+                            : saved && isPlainObject(saved.headers) ? parseHeaders(saved.headers) : {};
                         return {
                             method: "auto",
-                            instructions: `正在用 Cookie 换取 ${address.envId} 的访问令牌… / Signing in to ${address.envId} with the cookie…`,
+                            instructions: address
+                                ? `正在用 Cookie 换取 ${address.envId} 的访问令牌… / Signing in to ${address.envId} with the cookie…`
+                                : "正在用 Cookie 查找这个账号的云开发环境… / Looking up the environments this cookie can see…",
                             async callback() {
+                                let target = address;
+                                let alias = "";
                                 try {
-                                    const pair = await loginWithCookie(address, cookie, ctx?.signal);
-                                    rememberToken(address, cookie, pair);
-                                    log("info", `signed in to ${address.envId} (${remark})`);
+                                    if (!target) {
+                                        // No address given and none saved: the cookie can list
+                                        // its own environments, and the growth plan is marked
+                                        // on the one we want.
+                                        const envs = await listEnvs(cookie, ctx?.signal);
+                                        const grown = envs.filter((env) => env.growthPlan);
+                                        const pool = grown.length ? grown : envs;
+                                        if (pool.length === 0) {
+                                            return { type: "failed", error: "这个 Cookie 看不到任何云开发环境，请在 API 地址里填环境 ID / This cookie sees no CloudBase environment; fill in the API address" };
+                                        }
+                                        if (pool.length > 1) {
+                                            return {
+                                                type: "failed",
+                                                error: `这个 Cookie 能看到多个环境（${pool.map((env) => env.envId).join(", ")}），请在 API 地址里填一个 / This cookie sees several environments; put one in the API address`,
+                                            };
+                                        }
+                                        const only = pool[0];
+                                        if (!only)
+                                            return { type: "failed", error: "没有找到环境 / No environment found" };
+                                        target = resolveAddress(only.envId);
+                                        alias = only.alias ?? "";
+                                        if (!target)
+                                            return { type: "failed", error: `环境 ID 不合法：${only.envId}` };
+                                    }
+                                    const addr = target;
+                                    if (!addr)
+                                        return { type: "failed", error: "没有找到 API 地址 / No API address" };
+                                    const remark = remarkInput || saved?.remark || saved?.accountId || alias || addr.envId;
+                                    const pair = await loginWithCookie(addr, cookie, ctx?.signal);
+                                    rememberToken(addr, cookie, pair);
+                                    log("info", `signed in to ${addr.envId} (${remark})`);
                                     return {
                                         type: "success",
+                                        ...(isPlainObject(saved?.usageCache) ? { usageCache: saved.usageCache } : {}),
                                         refresh: pair.refresh,
                                         access: pair.access,
                                         expires: pair.expires,
                                         accountId: remark,
                                         remark,
-                                        envId: address.envId,
-                                        baseUrl: address.baseUrl,
+                                        envId: addr.envId,
+                                        baseUrl: addr.baseUrl,
                                         cookie,
                                         headers,
+                                        ...(serverApiKey ? { serverApiKey } : {}),
                                     };
                                 }
                                 catch (error) {
                                     const reason = error instanceof Error ? error.message : String(error);
-                                    log("warn", `sign-in to ${address.envId} failed: ${reason}`);
+                                    log("warn", `sign-in to ${target?.envId ?? "the environment"} failed: ${reason}`);
                                     return { type: "failed", error: `登录失败 / Sign-in failed: ${reason}` };
                                 }
                             },
@@ -2226,6 +2286,8 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
                     baseUrl: address.baseUrl,
                     cookie,
                     headers: parseHeaders(auth.headers),
+                    ...(isPlainObject(auth.usageCache) ? { usageCache: auth.usageCache } : {}),
+                    ...(readMetadataString(auth, "serverApiKey") ? { serverApiKey: auth.serverApiKey } : {}),
                 };
             },
             async loader(getAuth) {
@@ -2301,10 +2363,52 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
             async usage(getAuth) {
                 const auth = await getAuth().catch(() => undefined);
                 const cookie = accountCookie(auth);
+                const serverApiKey = readMetadataString(auth, "serverApiKey") ?? "";
                 const envId = readMetadataString(auth, "envId")
                     ?? readMetadataString(isPlainObject(auth?.metadata) ? auth.metadata : undefined, "envId");
-                if (!cookie || !envId)
+                /** A reading kept from a previous success, when the cookie is dead. */
+                const fromCache = () => {
+                    const cache = isPlainObject(auth?.usageCache) ? auth.usageCache : undefined;
+                    const left = Number(cache?.left);
+                    const total = Number(cache?.total);
+                    if (!Number.isFinite(left) || !Number.isFinite(total) || total <= 0)
+                        return null;
+                    const at = Number(cache?.at);
+                    const ageMin = Number.isFinite(at) ? Math.max(0, Math.round((Date.now() - at) / 60_000)) : NaN;
+                    const ageHour = Number.isFinite(ageMin) ? Math.floor(ageMin / 60) : NaN;
+                    const ago = Number.isFinite(ageMin)
+                        ? ageMin < 60 ? `${ageMin} 分钟前` : ageHour < 48 ? `${ageHour} 小时前` : `${Math.floor(ageHour / 24)} 天前`
+                        : "之前";
+                    const used = Math.max(0, total - left);
+                    const untilRaw = typeof cache?.until === "string" ? cache.until : "";
+                    const until = untilRaw ? Date.parse(untilRaw.replace(" ", "T") + "+08:00") : NaN;
+                    return {
+                        plan: `小程序成长计划 / Growth plan (cached, ${ago})`,
+                        user: auth?.accountId ?? envId,
+                        ...(Number.isFinite(until) ? { until: new Date(until).toISOString() } : {}),
+                        balance: `${left.toLocaleString("en-US")} Token`,
+                        windows: [{
+                                name: "Token",
+                                used: Math.min(100, (used / total) * 100),
+                                display: `${left.toLocaleString("en-US")} / ${total.toLocaleString("en-US")} Token（${ago}读到 / as of ${ago}）`,
+                                amount: used,
+                                limit: total,
+                                unit: "Token",
+                            }],
+                    };
+                };
+                if (!cookie || !envId) {
+                    const cached = fromCache();
+                    if (cached)
+                        return cached;
+                    if (!cookie && serverApiKey) {
+                        return {
+                            plan: "CloudBase",
+                            error: "这个账号只有服务端 API Key。CloudBase 没有用 API Key 查额度的接口，查不到余额；重登时填一次 Cookie 才能读到 / This account has only a server API Key. CloudBase offers no quota API for it; sign in again with a cookie to read the balance",
+                        };
+                    }
                     return { plan: "CloudBase", error: "这个账号没有 Cookie，查不到额度 / No cookie on this account" };
+                }
                 try {
                     const quota = await readQuota(envId, cookie);
                     if (!quota)
@@ -2312,6 +2416,22 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
                     const used = Math.max(0, quota.total - quota.left);
                     const share = quota.total > 0 ? Math.min(100, (used / quota.total) * 100) : 0;
                     const until = quota.until ? Date.parse(quota.until.replace(" ", "T") + "+08:00") : NaN;
+                    // Keep the reading: the console cookie is the only credential that
+                    // can read this balance, and it can die while the token chain lives.
+                    if (auth) {
+                        const cachedAt = Number(isPlainObject(auth.usageCache) ? auth.usageCache.at : 0);
+                        const changed = !isPlainObject(auth.usageCache)
+                            || auth.usageCache.left !== quota.left
+                            || auth.usageCache.total !== quota.total;
+                        if (changed || Date.now() - cachedAt > 10 * 60_000) {
+                            void input.client?.auth?.set?.({
+                                path: { id: PROVIDER_ID },
+                                body: { ...auth, usageCache: { left: quota.left, total: quota.total, until: quota.until, at: Date.now() } },
+                            }).catch(() => {
+                                /* the cache is a convenience; failing to save it changes nothing */
+                            });
+                        }
+                    }
                     return {
                         plan: "小程序成长计划 / Growth plan",
                         user: auth?.accountId ?? envId,
@@ -2333,9 +2453,9 @@ export const CloudbaseBridge = async (input = {}, options = {}) => {
                     // console cookie. A dead cookie does not stop calls — the token
                     // and its refresh token are separate credentials.
                     const hint = /VERIFY_USER_FAILED|NEED_UIN_AND_SKEY/i.test(reason)
-                        ? "（Cookie 已失效，额度查不到；调用仍可用，直到令牌和刷新令牌都过期）/ (the console cookie no longer works, so the quota cannot be read; calls keep working until the token and its refresh token both expire)"
+                        ? `（Cookie 已失效，额度查不到；调用仍可用，直到令牌和刷新令牌都过期${serverApiKey ? "；服务端 API Key 也查不了额度，CloudBase 没有这种接口" : ""}）/ (the console cookie no longer works, so the quota cannot be read; calls keep working until the token and its refresh token both expire${serverApiKey ? "; the server API Key cannot read it either, CloudBase has no such API" : ""})`
                         : "";
-                    return { plan: "CloudBase", error: `${reason}${hint}` };
+                    return fromCache() ?? { plan: "CloudBase", error: `${reason}${hint}` };
                 }
             },
         },

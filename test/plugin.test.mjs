@@ -205,11 +205,12 @@ test("auth hook exposes provider id, login methods and their prompts", async () 
   assert.equal(hooks.auth.provider, "cloudbase");
   const [cookie, apiKey] = hooks.auth.methods;
   assert.equal(cookie.type, "oauth");
-  assert.deepEqual(cookie.prompts.map((p) => p.key), ["remark", "apiUrl", "cookie", "headers"]);
+  assert.deepEqual(cookie.prompts.map((p) => p.key), ["remark", "apiUrl", "cookie", "serverApiKey", "headers"]);
   assert.equal(cookie.prompts[1].validate("my-env-id"), undefined);
+  assert.equal(cookie.prompts[1].validate(""), undefined, "empty means find the environment with the cookie");
   assert.notEqual(cookie.prompts[1].validate("https://example.com/v1"), undefined);
-  assert.equal(cookie.prompts[3].validate(""), undefined);
-  assert.notEqual(cookie.prompts[3].validate("not json"), undefined);
+  assert.equal(cookie.prompts[4].validate(""), undefined);
+  assert.notEqual(cookie.prompts[4].validate("not json"), undefined);
   assert.equal(apiKey.type, "api");
   const promptKeys = apiKey.prompts.map((p) => p.key);
   assert.deepEqual(promptKeys, ["envId", "region", "functionName"]);
