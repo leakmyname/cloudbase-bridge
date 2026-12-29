@@ -422,7 +422,7 @@ function refusedCallMessage(code, upstream) {
     return `CloudBase 拒绝了这次模型调用（${code}）。自 2026-12-24 起，经插件的调用不能再使用成长计划赠送额度；请在云开发控制台「AI → 生文模型」打开该模型的「套餐抵扣」（需资源点套餐，会消耗资源点）。 CloudBase refused this model call: since 2026-12-24 plugin calls cannot use the growth-plan gift quota. Turn on plan deduction for the model in the CloudBase console (resource-point plan required; uses points). ${upstream}`;
 }
 /** Map an error answered by the CloudBase AI API (direct mode). */
-function mapDirectError(status, body) {
+function mapDirectError(status, body, account = {}) {
     const code = body.code ?? `HTTP_${status}`;
     const upstream = truncate(body.message ?? "(no message)", 400);
     const options = { code, requestId: body.requestId };
@@ -431,8 +431,13 @@ function mapDirectError(status, body) {
     if (/^AI_MODEL_(NOT_SUPPORTED|DISABLED|NOT_FOUND)$/.test(code)) {
         return errorResponse(404, `CloudBase does not serve this model in the environment (code: ${code}). Check that it is listed and 套餐抵扣 is on under AI → 生文模型. Upstream: ${upstream}`, options);
     }
-    if (status === 401 || code === "INVALID_CREDENTIALS") {
-        return errorResponse(401, `CloudBase rejected the API key (code: ${code}). Sign in again with a valid server-side API Key of this environment. Upstream: ${upstream}`, options);
+    if (status === 401 || code === "INVALID_CREDENTIALS" || code === "ACCESS_TOKEN_EXPIRED") {
+        // The reason depends on how the account signs in, so the person reading
+        // it is told which credential to replace.
+        const advice = account.cookie
+            ? "The console token was refused and could not be renewed. Copy a fresh cookie from the CloudBase console and sign in again."
+            : "Sign in again with a valid server-side API Key of this environment.";
+        return errorResponse(401, `CloudBase rejected the ${account.cookie ? "console token" : "API key"} (code: ${code}). ${advice} Upstream: ${upstream}`, options);
     }
     if (PERMANENT_QUOTA_CODES.has(code)) {
         return errorResponse(429, `CloudBase AI quota exceeded (code: ${code}). Check the plan's remaining resource points in the console. Upstream: ${upstream}`, options);
@@ -1652,7 +1657,7 @@ async function bridgeFetch(input, init) {
             if (!upstream.ok) {
                 const bodyObj = parseGatewayErrorBody(await upstream.text().catch(() => ""));
                 log("warn", `AI API failed status=${upstream.status} code=${bodyObj.code ?? "-"}`);
-                return finish(rateLimitResult(mapDirectError(upstream.status, bodyObj), upstream, bodyObj.code));
+                return finish(rateLimitResult(mapDirectError(upstream.status, bodyObj, { cookie: !!cfg.cookie }), upstream, bodyObj.code));
             }
             const done = (totalTokens) => log("info", `AI API ok model=${activeModel}${activeModel !== model ? ` (rate-limit fallback from ${model})` : ""} stream=${stream} ${Date.now() - startedAt} ms tokens=${typeof totalTokens === "number" ? totalTokens : "n/a"}`);
             if (upstream.body && /text\/event-stream/i.test(upstream.headers.get("content-type") ?? "")) {
@@ -1691,7 +1696,7 @@ async function bridgeFetch(input, init) {
             if (isPlainObject(parsed) && isPlainObject(parsed.error)) {
                 const bodyObj = parseGatewayErrorBody(text);
                 const status = /^429|LIMIT|QUOTA/i.test(bodyObj.code ?? "") ? 429 : 502;
-                return finish(rateLimitResult(mapDirectError(status, bodyObj), upstream, bodyObj.code));
+                return finish(rateLimitResult(mapDirectError(status, bodyObj, { cookie: !!cfg.cookie }), upstream, bodyObj.code));
             }
             const completion = normalizeCompletion(parsed);
             if (!completion) {

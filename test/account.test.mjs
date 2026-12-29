@@ -387,3 +387,27 @@ test("fetch: a 401 with a dead cookie is recovered through the refresh token alo
     globalThis.fetch = original;
   }
 });
+
+test("fetch: a refused console token says to copy a new cookie, not an API key", async () => {
+  // Both renewals fail, so the 401 the agent sees must name the right credential.
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith("/auth/v1/token")) return json({ error: "invalid_grant" }, 400);
+    if (u.includes("GetUserTicket")) return json({ code: "VERIFY_USER_FAILED", msg: "check skey failed" });
+    return json({ code: "INVALID_CREDENTIALS", message: "Credentials are invalid." }, 401);
+  };
+  try {
+    const { loader } = await signedIn(account({ access: "stale", cookie: "uin=o1; skey=dead; ownerUin=O1" }));
+    const res = await loader.fetch(`${BASE}/chat/completions`, {
+      method: "POST",
+      body: JSON.stringify({ model: "hy4-flash", messages: [{ role: "user", content: "hi" }] }),
+    });
+    assert.equal(res.status, 401);
+    const message = (await res.json()).error.message;
+    assert.match(message, /console token/);
+    assert.match(message, /fresh cookie/);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

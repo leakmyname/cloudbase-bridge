@@ -649,7 +649,11 @@ function refusedCallMessage(code: string, upstream: string): string {
 }
 
 /** Map an error answered by the CloudBase AI API (direct mode). */
-function mapDirectError(status: number, body: { code?: string; message?: string; requestId?: string }): Response {
+function mapDirectError(
+  status: number,
+  body: { code?: string; message?: string; requestId?: string },
+  account: { cookie?: boolean } = {},
+): Response {
   const code = body.code ?? `HTTP_${status}`;
   const upstream = truncate(body.message ?? "(no message)", 400);
   const options = { code, requestId: body.requestId };
@@ -657,8 +661,13 @@ function mapDirectError(status: number, body: { code?: string; message?: string;
   if (/^AI_MODEL_(NOT_SUPPORTED|DISABLED|NOT_FOUND)$/.test(code)) {
     return errorResponse(404, `CloudBase does not serve this model in the environment (code: ${code}). Check that it is listed and 套餐抵扣 is on under AI → 生文模型. Upstream: ${upstream}`, options);
   }
-  if (status === 401 || code === "INVALID_CREDENTIALS") {
-    return errorResponse(401, `CloudBase rejected the API key (code: ${code}). Sign in again with a valid server-side API Key of this environment. Upstream: ${upstream}`, options);
+  if (status === 401 || code === "INVALID_CREDENTIALS" || code === "ACCESS_TOKEN_EXPIRED") {
+    // The reason depends on how the account signs in, so the person reading
+    // it is told which credential to replace.
+    const advice = account.cookie
+      ? "The console token was refused and could not be renewed. Copy a fresh cookie from the CloudBase console and sign in again."
+      : "Sign in again with a valid server-side API Key of this environment.";
+    return errorResponse(401, `CloudBase rejected the ${account.cookie ? "console token" : "API key"} (code: ${code}). ${advice} Upstream: ${upstream}`, options);
   }
   if (PERMANENT_QUOTA_CODES.has(code)) {
     return errorResponse(429, `CloudBase AI quota exceeded (code: ${code}). Check the plan's remaining resource points in the console. Upstream: ${upstream}`, options);
@@ -1908,7 +1917,7 @@ async function bridgeFetch(this: BridgeContext, input: unknown, init?: { method?
       if (!upstream.ok) {
         const bodyObj = parseGatewayErrorBody(await upstream.text().catch(() => ""));
         log("warn", `AI API failed status=${upstream.status} code=${bodyObj.code ?? "-"}`);
-        return finish(rateLimitResult(mapDirectError(upstream.status, bodyObj), upstream, bodyObj.code));
+        return finish(rateLimitResult(mapDirectError(upstream.status, bodyObj, { cookie: !!cfg.cookie }), upstream, bodyObj.code));
       }
       const done = (totalTokens: unknown) => log(
         "info",
@@ -1943,7 +1952,7 @@ async function bridgeFetch(this: BridgeContext, input: unknown, init?: { method?
       if (isPlainObject(parsed) && isPlainObject(parsed.error)) {
         const bodyObj = parseGatewayErrorBody(text);
         const status = /^429|LIMIT|QUOTA/i.test(bodyObj.code ?? "") ? 429 : 502;
-        return finish(rateLimitResult(mapDirectError(status, bodyObj), upstream, bodyObj.code));
+        return finish(rateLimitResult(mapDirectError(status, bodyObj, { cookie: !!cfg.cookie }), upstream, bodyObj.code));
       }
       const completion = normalizeCompletion(parsed);
       if (!completion) {

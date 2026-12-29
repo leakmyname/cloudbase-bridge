@@ -225,6 +225,8 @@ declare function mapDirectError(status: number, body: {
     code?: string;
     message?: string;
     requestId?: string;
+}, account?: {
+    cookie?: boolean;
 }): Response;
 /**
  * Map an error envelope returned by aiProxy itself

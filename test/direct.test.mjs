@@ -149,6 +149,7 @@ test("direct: errors keep the right status and a useful message", async () => {
     [() => failure(403, "AI_CHANNEL_NOT_ALLOWED"), 403, /套餐抵扣/],
     [() => failure(403, "AI_MODEL_NOT_SUPPORTED"), 404, /生文模型/],
     [() => failure(401, "INVALID_CREDENTIALS"), 401, /API key/],
+    [() => failure(401, "ACCESS_TOKEN_EXPIRED"), 401, /API key/],
     [() => failure(400, "AI_MODEL_PARAM_INVALID", "bad tool"), 400, /bad tool/],
     [() => failure(503, "BUSY"), 502, /BUSY/],
     [() => failure(403, "EXCEED_TOKEN_QUOTA_LIMIT"), 429, /resource points/],
